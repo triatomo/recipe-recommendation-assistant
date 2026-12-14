@@ -1,0 +1,24 @@
+[project]
+name = "whats-for-dinner"
+version = "0.1.0"
+description = ""
+authors = [{ name = "Your Name", email = "you@example.com" }]
+
+requires-python = ">=3.12"
+dependencies = [
+    "haystack-ai>=3.0.0,<4",
+    "fastapi>=0.115.0",
+    "pillow>=10.4.0",
+    "uvicorn[standard]>=0.27.0",
+    "psycopg[binary]>=3.2.6",
+    "pydantic-settings>=2.2.1",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["whats_for_dinner*"]
+
+
+[build-system]
+requires = ["setuptools>=42", "wheel"]
+build-backend = "setuptools.build_meta"
