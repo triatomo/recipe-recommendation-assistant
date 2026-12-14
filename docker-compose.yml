@@ -1,10 +1,22 @@
-version: '3'
 services:
   db:
-    image: ankane/pgvector
+    # pg17 pins the Postgres major version; the starter used the unpinned,
+    # superseded ankane/pgvector image
+    image: pgvector/pgvector:pg17
     environment:
       POSTGRES_DB: challenge
       POSTGRES_USER: pipeline
+      # Local development only
       POSTGRES_PASSWORD: pipeline-pass
     ports:
       - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pipeline -d challenge"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
