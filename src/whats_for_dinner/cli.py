@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import openai
+from haystack.document_stores.errors import DocumentStoreError
 from pydantic import BaseModel
 
 from whats_for_dinner.config import get_settings
@@ -34,6 +35,12 @@ def main() -> None:
     except openai.APIError as error:
         # Typically a wrong OPENAI_API_KEY or no network; the traceback adds nothing for a CLI user
         sys.exit(f"Ingestion failed calling OpenAI: {error.message}")
+    except DocumentStoreError as error:
+        # Almost always Postgres not running, the most likely first-run mistake
+        sys.exit(
+            f"Ingestion failed: could not use the recipe database ({error}). "
+            "Is Postgres running? Start it with `docker compose up -d`."
+        )
 
     print(f"Ingested {count} recipes from {arguments.zip_path}")
 

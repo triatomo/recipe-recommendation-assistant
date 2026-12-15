@@ -32,6 +32,11 @@ instead of duplicating.
 Settings are read from environment variables or `.env` (see [`.env.example`](.env.example)):
 the database URL and OpenAI key are required, while models and top-k have defaults.
 
+**Configuration per environment.** `.env` is only for local development. Every other environment
+(CI, staging, production) sets its own environment variables, which always take precedence over
+`.env`, so each environment has its own configuration without code changes or extra files. Tests
+do not depend on either: they pass their settings explicitly.
+
 ## Solution architecture
 
 ### API
@@ -119,6 +124,10 @@ integration (`PgvectorDocumentStore`) as the recipe store. Recipes are kept in t
 
 ## Assumptions
 
+- **Models: `gpt-4o-mini` for the answer, `text-embedding-3-small` for retrieval.** Small, low-cost
+  models are enough for choosing among three short recipes, and both can be changed through `.env`
+  (`CHAT_MODEL`, `EMBEDDING_MODEL`). Changing the embedding model or its dimension means
+  re-running ingestion, because stored and query embeddings must come from the same model.
 - **A malformed recipe file stops ingestion.** The dataset is small and curated, so a broken file
   is more likely a data problem worth fixing than noise worth skipping.
 - **Recipes removed from `data.zip` are not removed from the database.** Ingestion only
@@ -191,5 +200,6 @@ and what I did about each.
 
 | Where | Problem | Plan |
 |---|---|---|
-| Database credentials | They are hard-coded in `docker-compose.yml`. | Acceptable for a local PoC. The app will read its connection string from settings/env, so nothing else depends on these values. |
+| `custom_components.py` | • It still has comments that describe *what* the code does (`# Open the image using PIL`), the style CONVENTIONS.md calls bad.<br>• It is synchronous and takes a file path, while the API is async and receives uploads as bytes. | • Left as received on purpose, so the fix commit shows only the bug fixes.<br>• Both are addressed when the image input (bonus) uses this code. |
+| Database credentials | They are hard-coded in `docker-compose.yml`. | Acceptable for a local PoC. The app reads its connection string from `DATABASE_URL`, so nothing else depends on these values. |
 | Dataset (`data.zip`) | • Some recipe files start with a blank line.<br>• Ingredient lines are indented.<br>• The text contains non-ASCII characters (`jalapeño`, `°F`).<br>• Recipes 01/14 (stir-fry) and 04/18 (shrimp) are near-duplicates. | • The parser tolerates the formatting, tested against all 20 files ([`parser_test.py`](src/whats_for_dinner/recipes/parser_test.py)).<br>• The near-duplicates are kept: they are real data, and retrieval simply returns both. |
