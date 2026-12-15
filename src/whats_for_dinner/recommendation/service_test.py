@@ -56,12 +56,27 @@ class FakeWriter:
         return GeneratedAnswer(source_file=self.source_file, recipe_markdown="# A recipe")
 
 
+class FakeImageReader:
+    def __init__(self, recognised: list[str]) -> None:
+        self.recognised = recognised
+        self.images: list[bytes] = []
+
+    async def read(self, image: bytes) -> list[str]:
+        self.images.append(image)
+        return self.recognised
+
+
 def make_recommender(
-    matches: list[RecipeMatch], top_k: int = 3, chosen_file: str = "13.txt"
+    matches: list[RecipeMatch],
+    top_k: int = 3,
+    chosen_file: str = "13.txt",
+    image_reader: FakeImageReader | None = None,
 ) -> tuple[RecipeRecommender, FakeQueryEmbedder, FakeRecipeFinder, FakeWriter]:
     embedder, finder = FakeQueryEmbedder(), FakeRecipeFinder(matches)
     writer = FakeWriter(chosen_file)
-    return RecipeRecommender(embedder, finder, writer, top_k=top_k), embedder, finder, writer
+    reader = image_reader or FakeImageReader([])
+    recommender = RecipeRecommender(embedder, finder, writer, reader, top_k=top_k)
+    return recommender, embedder, finder, writer
 
 
 @pytest.mark.anyio
@@ -144,3 +159,58 @@ async def test_candidates_and_chosen_source_are_logged(caplog: pytest.LogCapture
         caplog.text
     )
     assert "Answer based on: Easy Tomato Pasta (02.txt, 0.61)" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_text_only_requests_do_not_read_an_image() -> None:
+    reader = FakeImageReader(["tomatoes"])
+    recommender, _, _, _ = make_recommender(BOTH, image_reader=reader)
+
+    recommendation = await recommender.recommend("pasta")
+
+    assert reader.images == []
+    assert recommendation.image_ingredients == []
+
+
+@pytest.mark.anyio
+async def test_ingredients_recognised_in_the_image_join_the_text() -> None:
+    reader = FakeImageReader(["basil", "pine nuts"])
+    recommender, embedder, _, writer = make_recommender(BOTH, image_reader=reader)
+
+    recommendation = await recommender.recommend("pasta", image=b"photo")
+
+    assert reader.images == [b"photo"]
+    assert embedder.texts == ["pasta, basil, pine nuts"]
+    assert writer.messages is not None
+    assert "pasta, basil, pine nuts" in (writer.messages[-1].text or "")
+    assert recommendation.image_ingredients == ["basil", "pine nuts"]
+
+
+@pytest.mark.anyio
+async def test_an_image_alone_is_enough() -> None:
+    reader = FakeImageReader(["basil"])
+    recommender, embedder, _, _ = make_recommender(BOTH, image_reader=reader)
+
+    await recommender.recommend("", image=b"photo")
+
+    assert embedder.texts == ["basil"]
+
+
+@pytest.mark.anyio
+async def test_image_without_ingredients_and_no_text_is_rejected() -> None:
+    recommender, embedder, _, _ = make_recommender(BOTH, image_reader=FakeImageReader([]))
+
+    with pytest.raises(EmptyIngredientsError, match="photo"):
+        await recommender.recommend("  ", image=b"photo of a car")
+
+    assert embedder.texts == []
+
+
+@pytest.mark.anyio
+async def test_recognised_ingredients_are_logged(caplog: pytest.LogCaptureFixture) -> None:
+    recommender, _, _, _ = make_recommender(BOTH, image_reader=FakeImageReader(["basil"]))
+
+    with caplog.at_level(logging.INFO, logger="whats_for_dinner.recommendation.service"):
+        await recommender.recommend("", image=b"photo")
+
+    assert "Ingredients recognised in the image: basil" in caplog.text

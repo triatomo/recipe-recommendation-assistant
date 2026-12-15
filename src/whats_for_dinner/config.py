@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr
 
     chat_model: str = "gpt-4o-mini"
+    # Must accept image input; reads ingredients from uploaded photos
+    vision_model: str = "gpt-4o-mini"
     embedding_model: str = "text-embedding-3-small"
     # Requested from the embedding model and used as the size of the vector column.
     # Changing it later means recreating the table and re-ingesting.

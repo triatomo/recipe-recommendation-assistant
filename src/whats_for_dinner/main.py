@@ -14,9 +14,11 @@ from whats_for_dinner.recipes.embeddings import OpenAIQueryEmbedder
 from whats_for_dinner.recipes.repository import RecipeRepository
 from whats_for_dinner.recommendation.errors import (
     EmptyIngredientsError,
+    ImageProcessingError,
     InvalidAnswerError,
     NoRecipesAvailableError,
 )
+from whats_for_dinner.recommendation.image_ingredients import OpenAIImageIngredientReader
 from whats_for_dinner.recommendation.service import RecipeRecommender
 from whats_for_dinner.recommendation.writer import OpenAIRecipeWriter
 
@@ -30,14 +32,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     store = create_recipe_document_store(settings)
     embedder = OpenAIQueryEmbedder(settings)
     writer = OpenAIRecipeWriter(settings)
+    image_reader = OpenAIImageIngredientReader(settings)
     app.state.recommender = RecipeRecommender(
-        embedder, RecipeRepository(store), writer, top_k=settings.top_k
+        embedder, RecipeRepository(store), writer, image_reader, top_k=settings.top_k
     )
     try:
         yield
     finally:
         await embedder.close()
         await writer.close()
+        await image_reader.close()
         await store.close_async()
 
 
@@ -53,6 +57,7 @@ def create_app() -> FastAPI:
     app.include_router(router)
 
     app.add_exception_handler(EmptyIngredientsError, bad_request)
+    app.add_exception_handler(ImageProcessingError, bad_request)
     app.add_exception_handler(NoRecipesAvailableError, service_unavailable)
     app.add_exception_handler(DocumentStoreError, database_unavailable)
     app.add_exception_handler(InvalidAnswerError, bad_gateway)

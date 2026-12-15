@@ -10,9 +10,11 @@ from whats_for_dinner.api.routes import MAX_INGREDIENTS_LENGTH, get_recommender
 from whats_for_dinner.main import create_app
 from whats_for_dinner.recommendation.errors import (
     EmptyIngredientsError,
+    ImageProcessingError,
     InvalidAnswerError,
     NoRecipesAvailableError,
 )
+from whats_for_dinner.recommendation.image_ingredients import MAX_IMAGE_BYTES
 from whats_for_dinner.recommendation.models import RecipeSource, Recommendation
 from whats_for_dinner.recommendation.service import RecipeRecommender
 
@@ -31,9 +33,11 @@ class StubRecommender(RecipeRecommender):
     def __init__(self, outcome: Recommendation | Exception) -> None:
         self.outcome = outcome
         self.received: list[str] = []
+        self.images: list[bytes | None] = []
 
-    async def recommend(self, ingredients: str) -> Recommendation:
+    async def recommend(self, ingredients: str, image: bytes | None = None) -> Recommendation:
         self.received.append(ingredients)
+        self.images.append(image)
         if isinstance(self.outcome, Exception):
             raise self.outcome
         return self.outcome
@@ -68,15 +72,47 @@ async def test_returns_recipe_source_and_candidates(
             {"source_file": "13.txt", "title": "Pesto Pasta", "score": 0.82},
             {"source_file": "02.txt", "title": "Easy Tomato Pasta", "score": 0.61},
         ],
+        "image_ingredients": [],
     }
     assert stub.received == ["pasta and basil"]
+    assert stub.images == [None]
 
 
 @pytest.mark.anyio
-async def test_missing_ingredients_field_is_a_validation_error(client: httpx.AsyncClient) -> None:
-    response = await client.post("/recommend_recipe", data={})
+async def test_uploaded_image_is_passed_on_with_the_text(
+    client: httpx.AsyncClient, stub: StubRecommender
+) -> None:
+    response = await client.post(
+        "/recommend_recipe",
+        data={"ingredients": "pasta"},
+        files={"image": ("fridge.jpg", b"jpeg bytes", "image/jpeg")},
+    )
 
-    assert response.status_code == 422
+    assert response.status_code == 200
+    assert stub.received == ["pasta"]
+    assert stub.images == [b"jpeg bytes"]
+
+
+@pytest.mark.anyio
+async def test_image_alone_is_accepted(client: httpx.AsyncClient, stub: StubRecommender) -> None:
+    response = await client.post(
+        "/recommend_recipe", files={"image": ("fridge.jpg", b"jpeg bytes", "image/jpeg")}
+    )
+
+    assert response.status_code == 200
+    assert stub.received == [""]
+
+
+@pytest.mark.anyio
+async def test_oversized_image_is_cut_off_just_past_the_limit(
+    client: httpx.AsyncClient, stub: StubRecommender
+) -> None:
+    huge = b"x" * (MAX_IMAGE_BYTES + 5000)
+
+    await client.post("/recommend_recipe", files={"image": ("huge.jpg", huge, "image/jpeg")})
+
+    # The service sees one byte too many, enough to reject it without holding the whole file
+    assert [len(image or b"") for image in stub.images] == [MAX_IMAGE_BYTES + 1]
 
 
 @pytest.mark.anyio
@@ -96,6 +132,7 @@ async def test_overlong_ingredients_are_rejected_before_the_service(
     ("error", "status", "message"),
     [
         (EmptyIngredientsError("Describe at least one ingredient"), 400, "Describe at least"),
+        (ImageProcessingError("The file is not a readable image"), 400, "not a readable image"),
         (NoRecipesAvailableError("No recipes are stored"), 503, "No recipes are stored"),
         (DocumentStoreError("connection refused at 10.0.0.1"), 503, "database is unavailable"),
         (InvalidAnswerError("based on '07.txt'"), 502, "07.txt"),

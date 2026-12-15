@@ -1,7 +1,8 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 
+from whats_for_dinner.recommendation.image_ingredients import MAX_IMAGE_BYTES
 from whats_for_dinner.recommendation.models import Recommendation
 from whats_for_dinner.recommendation.service import RecipeRecommender
 
@@ -23,23 +24,32 @@ def get_recommender(request: Request) -> RecipeRecommender:
 
 @router.post("/recommend_recipe")
 async def recommend_recipe(
-    ingredients: Annotated[str, Form(min_length=1, max_length=MAX_INGREDIENTS_LENGTH)],
     recommender: Annotated[RecipeRecommender, Depends(get_recommender)],
+    ingredients: Annotated[str, Form(max_length=MAX_INGREDIENTS_LENGTH)] = "",
+    image: Annotated[UploadFile | None, File()] = None,
 ) -> Recommendation:
     """Recommend a recipe from the dataset for the ingredients you have.
 
+    Send the ingredients as text, as a photo, or both. At least one is required.
+
     Args:
+        recommender: Injected by FastAPI.
         ingredients: Free text form field describing what you have, e.g.
             "chicken, rice and soy sauce". Any wording works; there is no schema.
-        recommender: Injected by FastAPI.
+        image: Optional photo of the ingredients (JPEG, PNG, WEBP, ...), at most 10 MB.
 
     Returns:
         The recipe as Markdown (`recipe_markdown`), the dataset recipe it is based on
-        (`source`), and every recipe that was considered (`candidates`).
+        (`source`), every recipe that was considered (`candidates`), and the ingredients
+        recognised in the photo (`image_ingredients`).
 
     Raises:
-        EmptyIngredientsError: Blank ingredients (400).
+        EmptyIngredientsError: Neither text nor a recognisable ingredient (400).
+        ImageProcessingError: The image is too large or unreadable (400).
         NoRecipesAvailableError: Nothing has been ingested yet (503).
-        InvalidAnswerError: The model's answer was unusable (502).
+        InvalidAnswerError: A model's answer was unusable (502).
     """
-    return await recommender.recommend(ingredients)
+    # Reading one byte past the limit is enough to tell that a file is too large,
+    # without loading an arbitrarily large upload into memory
+    image_bytes = await image.read(MAX_IMAGE_BYTES + 1) if image is not None else None
+    return await recommender.recommend(ingredients, image_bytes)

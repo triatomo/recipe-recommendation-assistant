@@ -12,3 +12,7 @@ class NoRecipesAvailableError(RecommendationError):
 
 class InvalidAnswerError(RecommendationError):
     pass
+
+
+class ImageProcessingError(RecommendationError):
+    pass

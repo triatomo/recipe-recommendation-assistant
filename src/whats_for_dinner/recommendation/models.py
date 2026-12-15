@@ -24,3 +24,5 @@ class Recommendation(BaseModel):
     source: RecipeSource
     # Every recipe retrieved for the query and offered to the model, best match first
     candidates: list[RecipeSource]
+    # Ingredients recognised in the uploaded image, if any; they are added to the query
+    image_ingredients: list[str] = []
