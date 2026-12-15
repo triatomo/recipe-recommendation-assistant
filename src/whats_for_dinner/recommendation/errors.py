@@ -10,5 +10,5 @@ class NoRecipesAvailableError(RecommendationError):
     pass
 
 
-class EmptyAnswerError(RecommendationError):
+class InvalidAnswerError(RecommendationError):
     pass

@@ -1,20 +1,34 @@
 import pytest
 from haystack.dataclasses import ChatMessage
 
-from whats_for_dinner.recommendation.errors import EmptyAnswerError
-from whats_for_dinner.recommendation.writer import reply_text
+from whats_for_dinner.recommendation.errors import InvalidAnswerError
+from whats_for_dinner.recommendation.models import GeneratedAnswer
+from whats_for_dinner.recommendation.writer import parse_answer
 
 
-def test_returns_the_first_reply_trimmed() -> None:
-    replies = [ChatMessage.from_assistant("  # Pesto Pasta\n")]
+def reply(text: str) -> list[ChatMessage]:
+    return [ChatMessage.from_assistant(text)]
 
-    assert reply_text(replies) == "# Pesto Pasta"
+
+def test_parses_the_structured_answer_and_trims_the_markdown() -> None:
+    replies = reply('{"source_file": "13.txt", "recipe_markdown": "  # Pesto Pasta\\n"}')
+
+    assert parse_answer(replies) == GeneratedAnswer(
+        source_file="13.txt", recipe_markdown="# Pesto Pasta"
+    )
 
 
 @pytest.mark.parametrize(
-    "replies",
-    [[], [ChatMessage.from_assistant("")], [ChatMessage.from_assistant("  \n")]],
+    ("replies", "reason"),
+    [
+        ([], "no answer"),
+        (reply(""), "no answer"),
+        (reply("  \n"), "no answer"),
+        (reply("# Pesto Pasta"), "did not match"),
+        (reply('{"recipe_markdown": "# Pesto Pasta"}'), "did not match"),
+        (reply('{"source_file": "13.txt", "recipe_markdown": " "}'), "empty recipe"),
+    ],
 )
-def test_missing_or_blank_reply_is_an_error(replies: list[ChatMessage]) -> None:
-    with pytest.raises(EmptyAnswerError):
-        reply_text(replies)
+def test_unusable_answers_are_errors(replies: list[ChatMessage], reason: str) -> None:
+    with pytest.raises(InvalidAnswerError, match=reason):
+        parse_answer(replies)

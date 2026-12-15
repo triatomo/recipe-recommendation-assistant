@@ -32,9 +32,11 @@ async def recommend(ingredients: str) -> None:
         await store.close_async()
 
     print(recommendation.recipe_markdown)
-    print("\nSources:")
-    for source in recommendation.sources:
-        print(f"- {source.title} ({source.source_file}), similarity {source.score:.2f}")
+    source = recommendation.source
+    print(f"\nBased on: {source.title} ({source.source_file}), similarity {source.score:.2f}")
+    print("Candidates:")
+    for candidate in recommendation.candidates:
+        print(f"- {candidate.title} ({candidate.source_file}), similarity {candidate.score:.2f}")
 
 
 def main() -> None:

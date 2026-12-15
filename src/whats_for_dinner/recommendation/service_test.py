@@ -4,8 +4,12 @@ import pytest
 from haystack.dataclasses import ChatMessage
 
 from whats_for_dinner.recipes.models import Recipe, RecipeMatch
-from whats_for_dinner.recommendation.errors import EmptyIngredientsError, NoRecipesAvailableError
-from whats_for_dinner.recommendation.models import RecipeSource
+from whats_for_dinner.recommendation.errors import (
+    EmptyIngredientsError,
+    InvalidAnswerError,
+    NoRecipesAvailableError,
+)
+from whats_for_dinner.recommendation.models import GeneratedAnswer, RecipeSource
 from whats_for_dinner.recommendation.service import RecipeRecommender
 
 PESTO = Recipe(
@@ -20,6 +24,7 @@ TOMATO = Recipe(
     ingredients=["8 oz pasta", "1 can diced tomatoes"],
     instructions=["Cook pasta.", "Add tomatoes."],
 )
+BOTH = [RecipeMatch(recipe=PESTO, score=0.82), RecipeMatch(recipe=TOMATO, score=0.61)]
 
 
 class FakeQueryEmbedder:
@@ -42,40 +47,50 @@ class FakeRecipeFinder:
 
 
 class FakeWriter:
-    def __init__(self) -> None:
+    def __init__(self, source_file: str = "13.txt") -> None:
+        self.source_file = source_file
         self.messages: list[ChatMessage] | None = None
 
-    async def write(self, messages: list[ChatMessage]) -> str:
+    async def write(self, messages: list[ChatMessage]) -> GeneratedAnswer:
         self.messages = messages
-        return "# Pesto Pasta\n..."
+        return GeneratedAnswer(source_file=self.source_file, recipe_markdown="# A recipe")
 
 
 def make_recommender(
-    matches: list[RecipeMatch], top_k: int = 3
+    matches: list[RecipeMatch], top_k: int = 3, chosen_file: str = "13.txt"
 ) -> tuple[RecipeRecommender, FakeQueryEmbedder, FakeRecipeFinder, FakeWriter]:
-    embedder, finder, writer = FakeQueryEmbedder(), FakeRecipeFinder(matches), FakeWriter()
+    embedder, finder = FakeQueryEmbedder(), FakeRecipeFinder(matches)
+    writer = FakeWriter(chosen_file)
     return RecipeRecommender(embedder, finder, writer, top_k=top_k), embedder, finder, writer
 
 
 @pytest.mark.anyio
-async def test_returns_generated_recipe_with_its_sources() -> None:
-    matches = [RecipeMatch(recipe=PESTO, score=0.82), RecipeMatch(recipe=TOMATO, score=0.61)]
-    recommender, _, _, _ = make_recommender(matches)
+async def test_returns_the_answer_its_source_and_all_candidates() -> None:
+    recommender, _, _, _ = make_recommender(BOTH, chosen_file="02.txt")
 
-    recommendation = await recommender.recommend("pasta and basil")
+    recommendation = await recommender.recommend("pasta and tomatoes")
 
-    assert recommendation.recipe_markdown == "# Pesto Pasta\n..."
-    assert recommendation.sources == [
+    assert recommendation.recipe_markdown == "# A recipe"
+    assert recommendation.source == RecipeSource(
+        source_file="02.txt", title="Easy Tomato Pasta", score=0.61
+    )
+    assert recommendation.candidates == [
         RecipeSource(source_file="13.txt", title="Pesto Pasta", score=0.82),
         RecipeSource(source_file="02.txt", title="Easy Tomato Pasta", score=0.61),
     ]
 
 
 @pytest.mark.anyio
+async def test_answer_based_on_a_recipe_that_was_not_offered_is_rejected() -> None:
+    recommender, _, _, _ = make_recommender(BOTH, chosen_file="07.txt")
+
+    with pytest.raises(InvalidAnswerError, match="07.txt"):
+        await recommender.recommend("pasta")
+
+
+@pytest.mark.anyio
 async def test_searches_with_trimmed_ingredients_and_configured_top_k() -> None:
-    recommender, embedder, finder, _ = make_recommender(
-        [RecipeMatch(recipe=PESTO, score=0.8)], top_k=2
-    )
+    recommender, embedder, finder, _ = make_recommender(BOTH, top_k=2)
 
     await recommender.recommend("  pasta and basil \n")
 
@@ -84,9 +99,8 @@ async def test_searches_with_trimmed_ingredients_and_configured_top_k() -> None:
 
 
 @pytest.mark.anyio
-async def test_prompt_contains_the_ingredients_and_every_retrieved_recipe() -> None:
-    matches = [RecipeMatch(recipe=PESTO, score=0.82), RecipeMatch(recipe=TOMATO, score=0.61)]
-    recommender, _, _, writer = make_recommender(matches)
+async def test_prompt_contains_the_ingredients_and_every_candidate() -> None:
+    recommender, _, _, writer = make_recommender(BOTH)
 
     await recommender.recommend("pasta and basil")
 
@@ -100,7 +114,7 @@ async def test_prompt_contains_the_ingredients_and_every_retrieved_recipe() -> N
 @pytest.mark.anyio
 @pytest.mark.parametrize("ingredients", ["", "   ", "\n\t"])
 async def test_blank_ingredients_are_rejected_before_any_call(ingredients: str) -> None:
-    recommender, embedder, _, writer = make_recommender([RecipeMatch(recipe=PESTO, score=0.8)])
+    recommender, embedder, _, writer = make_recommender(BOTH)
 
     with pytest.raises(EmptyIngredientsError):
         await recommender.recommend(ingredients)
@@ -120,10 +134,13 @@ async def test_empty_store_fails_before_generating() -> None:
 
 
 @pytest.mark.anyio
-async def test_source_recipes_are_logged(caplog: pytest.LogCaptureFixture) -> None:
-    recommender, _, _, _ = make_recommender([RecipeMatch(recipe=PESTO, score=0.82)])
+async def test_candidates_and_chosen_source_are_logged(caplog: pytest.LogCaptureFixture) -> None:
+    recommender, _, _, _ = make_recommender(BOTH, chosen_file="02.txt")
 
     with caplog.at_level(logging.INFO, logger="whats_for_dinner.recommendation.service"):
-        await recommender.recommend("pasta and basil")
+        await recommender.recommend("pasta and tomatoes")
 
-    assert "Pesto Pasta (13.txt, 0.82)" in caplog.text
+    assert "Candidate recipes: Pesto Pasta (13.txt, 0.82), Easy Tomato Pasta (02.txt, 0.61)" in (
+        caplog.text
+    )
+    assert "Answer based on: Easy Tomato Pasta (02.txt, 0.61)" in caplog.text

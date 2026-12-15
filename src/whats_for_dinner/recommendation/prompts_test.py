@@ -35,3 +35,10 @@ def test_recipe_is_formatted_with_source_title_ingredients_and_numbered_steps() 
         "Instructions:\n1. Mash avocados in a bowl.\n2. Add lime juice and salt.\n"
         "</recipe>"
     )
+
+
+def test_system_prompt_lines_have_no_trailing_whitespace() -> None:
+    # The model copies the answer template literally; padding once ended up in its headings
+    padded = [line for line in SYSTEM_PROMPT.splitlines() if line != line.rstrip()]
+
+    assert padded == []

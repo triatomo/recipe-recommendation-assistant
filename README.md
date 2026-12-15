@@ -30,21 +30,33 @@ _How the API wraps this follows in the next step._
 ### Recommendation
 
 ```
-ingredients text ─► embed (OpenAI) ─► top-k similar recipes (pgvector) ─► prompt ─► chat model ─► Markdown recipe + sources
+ingredients text ─► embed (OpenAI) ─► top-k candidates (pgvector) ─► chat model picks one ─► Markdown recipe + source + candidates
 ```
 
-[`RecipeRecommender.recommend`](src/whats_for_dinner/recommendation/service.py) reads top-down:
+Retrieval narrows the 20 recipes down to `TOP_K` (default 3) candidates; the chat model then
+chooses one of them and writes it up. [`RecipeRecommender.recommend`](src/whats_for_dinner/recommendation/service.py)
+reads top-down:
 
 1. Reject blank input before any paid call.
 2. Embed the ingredients with the same model and dimension as the stored recipes.
-3. Retrieve the `TOP_K` (default 3) most similar recipes by cosine similarity. An empty result
-   means ingestion has not run, which is reported as such.
-4. Log the retrieved recipes with their scores, e.g.
-   `Recommending from recipes: Pesto Pasta (13.txt, 0.82), ...`, so every answer can be traced to
-   the dataset.
-5. Ask the chat model for one recipe, grounded in only those recipes
-   ([`prompts.py`](src/whats_for_dinner/recommendation/prompts.py)), and return its Markdown
-   together with the sources.
+3. Retrieve the most similar recipes by cosine similarity. An empty result means ingestion has
+   not run, which is reported as such.
+4. Log the candidates with their scores.
+5. Ask the chat model to choose the candidate whose **Ingredients list** contains the most of the
+   user's ingredients (mentions in the instructions, such as "serve over rice", do not count) and
+   to return it as Markdown ([`prompts.py`](src/whats_for_dinner/recommendation/prompts.py)).
+6. Check that the recipe the model reports using is one of the candidates, then log it.
+
+Both log lines make every answer traceable to the dataset:
+
+```
+INFO ...service: Candidate recipes: Banana Pancakes (15.txt, 0.49), Mushroom Risotto (09.txt, 0.34), Beef Stir-Fry (14.txt, 0.33)
+INFO ...service: Answer based on: Mushroom Risotto (09.txt, 0.34)
+```
+
+The model reports its choice through OpenAI structured outputs: its reply must be JSON with a
+`source_file` and the `recipe_markdown`, so the source is read from a field rather than parsed out
+of free text. An answer based on a recipe that was not offered is rejected as `InvalidAnswerError`.
 
 The service depends on small protocols (embed, find, write) rather than on Haystack or OpenAI
 directly, so its tests run with fakes and the providers can be swapped.
@@ -88,6 +100,10 @@ integration (`PgvectorDocumentStore`) as the recipe store. Recipes are kept in t
 - **No similarity threshold.** The top-k recipes always go to the model, and the prompt tells it
   to say so when none fits. A threshold needs calibrating against real embeddings first;
   the logged scores are the data for that.
+- **The answer does not list missing ingredients.** It shows the chosen recipe exactly as in the
+  dataset. An earlier "You will also need" section was dropped: `gpt-4o-mini` got the comparison
+  wrong in every test run (listing ingredients the user had, missing oil and garlic), and the
+  challenge does not ask for it. Computing it in code is the reliable way to bring it back.
 - **User input is untrusted.** The ingredients are wrapped in `<ingredients>` tags, and the system
   prompt tells the model to treat them only as a description of what the user has. This lowers,
   but does not remove, the risk of prompt injection.
