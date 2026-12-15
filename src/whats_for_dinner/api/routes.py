@@ -40,11 +40,13 @@ async def recommend_recipe(
 
     Returns:
         The recipe as Markdown (`recipe_markdown`), the dataset recipe it is based on
-        (`source`), every recipe that was considered (`candidates`), and the ingredients
-        recognised in the photo (`image_ingredients`).
+        (`source`), the user's ingredients found in it (`matched_ingredients`; empty means it
+        is only the closest match), every recipe that was considered (`candidates`), and the
+        food found in the text and the photo (`text_ingredients`, `image_ingredients`), which
+        is what was searched.
 
     Raises:
-        EmptyIngredientsError: Neither text nor a recognisable ingredient (400).
+        EmptyIngredientsError: Neither text nor photo, or neither names any food (400).
         ImageProcessingError: The image is too large or unreadable (400).
         NoRecipesAvailableError: Nothing has been ingested yet (503).
         InvalidAnswerError: A model's answer was unusable (502).

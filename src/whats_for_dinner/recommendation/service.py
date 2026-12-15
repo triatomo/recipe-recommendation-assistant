@@ -71,12 +71,14 @@ class RecipeRecommender:
 
         Args:
             ingredients: Free text describing what the user has, e.g. "chicken, rice, soy sauce".
-                May be blank when an image is given.
-            image: Optional photo of the ingredients; what is recognised in it is added to the text.
+                May be blank when an image is given. Only the food found in it is searched.
+            image: Optional photo of the ingredients; the food recognised in it is searched
+                together with the food from the text.
 
         Returns:
-            The recipe as Markdown, the dataset recipe it is based on, all candidates, and the
-            ingredients recognised in the image.
+            The recipe as Markdown (with a "closest match" note when none of the user's
+            ingredients is in it), the dataset recipe it is based on, the matched ingredients,
+            all candidates, and the food found in the text and the image.
 
         Raises:
             EmptyIngredientsError: If there is neither text nor a photo, or neither names any
