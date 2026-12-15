@@ -22,7 +22,9 @@ class OpenAIRecipeWriter:
             model=settings.chat_model,
             # Structured outputs: the API only returns JSON matching GeneratedAnswer, so the
             # chosen recipe can be read reliably instead of parsed out of free text
-            generation_kwargs={"response_format": GeneratedAnswer},
+            # Temperature 0: choosing a recipe is a judgement, not creative writing, so the same
+            # request should get the same choice as far as the API allows
+            generation_kwargs={"response_format": GeneratedAnswer, "temperature": 0},
         )
 
     async def write(self, messages: list[ChatMessage]) -> GeneratedAnswer:
@@ -47,4 +49,7 @@ def parse_answer(replies: list[ChatMessage]) -> GeneratedAnswer:
 
     if not answer.recipe_markdown.strip():
         raise InvalidAnswerError("The chat model returned an empty recipe")
-    return answer.model_copy(update={"recipe_markdown": answer.recipe_markdown.strip()})
+    matched = [item.strip() for item in answer.matched_ingredients if item.strip()]
+    return answer.model_copy(
+        update={"recipe_markdown": answer.recipe_markdown.strip(), "matched_ingredients": matched}
+    )

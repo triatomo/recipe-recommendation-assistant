@@ -4,7 +4,8 @@ Usage (from the repo root, with Postgres running and the recipes ingested):
     uv run python scripts/try_recommendation.py "chicken, rice and soy sauce"
     uv run python scripts/try_recommendation.py "" --image data/example_food_photos/food1.webp
 
-Calls OpenAI twice (one embedding, one chat completion), plus once more with --image.
+Calls OpenAI three times with text (a food check, one embedding, one chat completion), plus
+once more with --image.
 """
 
 import argparse
@@ -18,6 +19,7 @@ from whats_for_dinner.recipes.embeddings import OpenAIQueryEmbedder
 from whats_for_dinner.recipes.repository import RecipeRepository
 from whats_for_dinner.recommendation.image_ingredients import OpenAIImageIngredientReader
 from whats_for_dinner.recommendation.service import RecipeRecommender
+from whats_for_dinner.recommendation.text_ingredients import OpenAITextIngredientReader
 from whats_for_dinner.recommendation.writer import OpenAIRecipeWriter
 
 
@@ -27,8 +29,9 @@ async def recommend(ingredients: str, image: bytes | None) -> None:
     embedder = OpenAIQueryEmbedder(settings)
     writer = OpenAIRecipeWriter(settings)
     image_reader = OpenAIImageIngredientReader(settings)
+    text_reader = OpenAITextIngredientReader(settings)
     recommender = RecipeRecommender(
-        embedder, RecipeRepository(store), writer, image_reader, top_k=settings.top_k
+        embedder, RecipeRepository(store), writer, image_reader, text_reader, top_k=settings.top_k
     )
     try:
         recommendation = await recommender.recommend(ingredients, image)
@@ -36,13 +39,17 @@ async def recommend(ingredients: str, image: bytes | None) -> None:
         await embedder.close()
         await writer.close()
         await image_reader.close()
+        await text_reader.close()
         await store.close_async()
 
+    if recommendation.text_ingredients:
+        print(f"Food in the text: {', '.join(recommendation.text_ingredients)}")
     if recommendation.image_ingredients:
         print(f"Recognised in the image: {', '.join(recommendation.image_ingredients)}\n")
     print(recommendation.recipe_markdown)
     source = recommendation.source
     print(f"\nBased on: {source.title} ({source.source_file}), similarity {source.score:.2f}")
+    print(f"Matching ingredients: {', '.join(recommendation.matched_ingredients) or 'none'}")
     print("Candidates:")
     for candidate in recommendation.candidates:
         print(f"- {candidate.title} ({candidate.source_file}), similarity {candidate.score:.2f}")

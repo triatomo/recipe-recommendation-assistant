@@ -20,6 +20,7 @@ from whats_for_dinner.recommendation.errors import (
 )
 from whats_for_dinner.recommendation.image_ingredients import OpenAIImageIngredientReader
 from whats_for_dinner.recommendation.service import RecipeRecommender
+from whats_for_dinner.recommendation.text_ingredients import OpenAITextIngredientReader
 from whats_for_dinner.recommendation.writer import OpenAIRecipeWriter
 
 logger = logging.getLogger(__name__)
@@ -33,8 +34,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     embedder = OpenAIQueryEmbedder(settings)
     writer = OpenAIRecipeWriter(settings)
     image_reader = OpenAIImageIngredientReader(settings)
+    text_reader = OpenAITextIngredientReader(settings)
     app.state.recommender = RecipeRecommender(
-        embedder, RecipeRepository(store), writer, image_reader, top_k=settings.top_k
+        embedder, RecipeRepository(store), writer, image_reader, text_reader, top_k=settings.top_k
     )
     try:
         yield
@@ -42,6 +44,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         await embedder.close()
         await writer.close()
         await image_reader.close()
+        await text_reader.close()
         await store.close_async()
 
 

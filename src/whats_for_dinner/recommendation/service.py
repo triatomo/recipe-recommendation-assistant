@@ -15,6 +15,10 @@ from whats_for_dinner.recommendation.prompts import build_messages
 
 logger = logging.getLogger(__name__)
 
+NO_FIT_NOTE = (
+    "_None of the recipes in the dataset uses these ingredients; this is the closest match._"
+)
+
 
 class RecipeFinder(Protocol):
     async def find_similar(self, query_embedding: list[float], top_k: int) -> list[RecipeMatch]: ...
@@ -28,6 +32,10 @@ class ImageIngredientReader(Protocol):
     async def read(self, image: bytes) -> list[str]: ...
 
 
+class TextIngredientReader(Protocol):
+    async def read(self, text: str) -> list[str]: ...
+
+
 class RecipeRecommender:
     """Recommends a recipe for a list of ingredients: retrieve candidates, then let the model
     choose one and write it up."""
@@ -38,6 +46,7 @@ class RecipeRecommender:
         recipe_finder: RecipeFinder,
         writer: RecipeWriter,
         image_reader: ImageIngredientReader,
+        text_reader: TextIngredientReader,
         top_k: int,
     ) -> None:
         """Create the recommender.
@@ -47,12 +56,14 @@ class RecipeRecommender:
             recipe_finder: Finds the stored recipes closest to that embedding.
             writer: Chooses one of the retrieved recipes and writes the answer.
             image_reader: Recognises ingredients in an uploaded photo.
+            text_reader: Finds the food ingredients in the user's text, to reject non-food input.
             top_k: How many candidate recipes to retrieve and offer to the writer.
         """
         self._query_embedder = query_embedder
         self._recipe_finder = recipe_finder
         self._writer = writer
         self._image_reader = image_reader
+        self._text_reader = text_reader
         self._top_k = top_k
 
     async def recommend(self, ingredients: str, image: bytes | None = None) -> Recommendation:
@@ -68,19 +79,31 @@ class RecipeRecommender:
             ingredients recognised in the image.
 
         Raises:
-            EmptyIngredientsError: If there is neither text nor a recognisable ingredient.
+            EmptyIngredientsError: If there is neither text nor a photo, or neither names any
+                food.
             ImageProcessingError: If the image is too large or not a readable image.
             NoRecipesAvailableError: If the store has no recipes (ingestion has not run).
             InvalidAnswerError: If a model's answer is empty or malformed, or the recipe answer is
                 based on a recipe that was not among the candidates.
         """
+        text = ingredients.strip()
         image_ingredients = await self._read_image(image)
-        query = combine_ingredients(ingredients, image_ingredients)
-        if not query:
+        if not text and not image_ingredients:
             raise EmptyIngredientsError(
                 "Describe at least one ingredient, or upload a photo that shows some"
             )
 
+        # Only the extracted food is searched and shown to the writer: words that are not food
+        # ("car tyres", "I have some") would pull the search away from the ingredients
+        text_ingredients = await self._read_text(text)
+        query = ", ".join([*text_ingredients, *image_ingredients])
+        if not query:
+            raise EmptyIngredientsError(
+                "No food ingredients found; describe what you have, e.g. "
+                '"chicken, rice and soy sauce", or upload a photo of it'
+            )
+
+        logger.info("Searching for: %s", query)
         query_embedding = await self._query_embedder.embed(query)
         matches = await self._recipe_finder.find_similar(query_embedding, top_k=self._top_k)
         if not matches:
@@ -92,11 +115,20 @@ class RecipeRecommender:
         answer = await self._writer.write(build_messages(query, matches))
         source = find_candidate(answer.source_file, candidates)
         logger.info("Answer based on: %s", describe([source]))
+        logger.info("Matching ingredients: %s", ", ".join(answer.matched_ingredients) or "none")
+
+        recipe_markdown = answer.recipe_markdown
+        if not answer.matched_ingredients:
+            # Decided here rather than left to the prompt: the model reliably fills a required
+            # field but often skipped an optional "none fits" sentence
+            recipe_markdown = add_no_fit_note(recipe_markdown)
 
         return Recommendation(
-            recipe_markdown=answer.recipe_markdown,
+            recipe_markdown=recipe_markdown,
             source=source,
+            matched_ingredients=answer.matched_ingredients,
             candidates=candidates,
+            text_ingredients=text_ingredients,
             image_ingredients=image_ingredients,
         )
 
@@ -108,10 +140,21 @@ class RecipeRecommender:
         logger.info("Ingredients recognised in the image: %s", ", ".join(recognised) or "none")
         return recognised
 
+    async def _read_text(self, text: str) -> list[str]:
+        if not text:
+            return []
 
-def combine_ingredients(text: str, image_ingredients: list[str]) -> str:
-    parts = [text.strip(), ", ".join(image_ingredients)]
-    return ", ".join(part for part in parts if part)
+        found = await self._text_reader.read(text)
+        logger.info("Food ingredients in the text: %s", ", ".join(found) or "none")
+        return found
+
+
+def add_no_fit_note(recipe_markdown: str) -> str:
+    # Under the title when there is one, so the recipe still opens with its name
+    title, _, rest = recipe_markdown.partition("\n")
+    if not title.startswith("# "):
+        return f"{NO_FIT_NOTE}\n\n{recipe_markdown}"
+    return "\n\n".join(part for part in (title, NO_FIT_NOTE, rest) if part)
 
 
 def to_source(match: RecipeMatch) -> RecipeSource:

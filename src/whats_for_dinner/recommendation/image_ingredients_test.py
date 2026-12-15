@@ -2,14 +2,12 @@ import base64
 import io
 
 import pytest
-from haystack.dataclasses import ChatMessage
 from PIL import Image
 
-from whats_for_dinner.recommendation.errors import ImageProcessingError, InvalidAnswerError
+from whats_for_dinner.recommendation.errors import ImageProcessingError
 from whats_for_dinner.recommendation.image_ingredients import (
     MAX_IMAGE_BYTES,
     MAX_IMAGE_SIDE,
-    parse_ingredients,
     to_jpeg_base64,
 )
 
@@ -52,22 +50,3 @@ def test_non_image_files_are_rejected() -> None:
 def test_files_over_the_size_limit_are_rejected_before_decoding() -> None:
     with pytest.raises(ImageProcessingError, match="larger than"):
         to_jpeg_base64(b"x" * (MAX_IMAGE_BYTES + 1))
-
-
-def test_ingredients_are_read_from_the_structured_reply() -> None:
-    replies = [ChatMessage.from_assistant('{"ingredients": [" tomatoes ", "", "basil"]}')]
-
-    assert parse_ingredients(replies) == ["tomatoes", "basil"]
-
-
-def test_no_ingredients_in_the_image_is_a_valid_answer() -> None:
-    assert parse_ingredients([ChatMessage.from_assistant('{"ingredients": []}')]) == []
-
-
-@pytest.mark.parametrize(
-    "replies",
-    [[], [ChatMessage.from_assistant("")], [ChatMessage.from_assistant("tomatoes, basil")]],
-)
-def test_unusable_replies_are_errors(replies: list[ChatMessage]) -> None:
-    with pytest.raises(InvalidAnswerError):
-        parse_ingredients(replies)

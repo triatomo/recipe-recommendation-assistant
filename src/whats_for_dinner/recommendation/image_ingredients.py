@@ -5,10 +5,10 @@ from haystack.components.generators.chat import OpenAIChatGenerator
 from haystack.dataclasses import ChatMessage, ImageContent
 from haystack.utils import Secret
 from PIL import Image
-from pydantic import BaseModel, Field, ValidationError
 
 from whats_for_dinner.config import Settings
-from whats_for_dinner.recommendation.errors import ImageProcessingError, InvalidAnswerError
+from whats_for_dinner.recommendation.errors import ImageProcessingError
+from whats_for_dinner.recommendation.ingredient_lists import IngredientList, parse_ingredients
 
 # Uploads above this are rejected before decoding; phone photos are typically 2-5 MB
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -16,14 +16,9 @@ MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_SIDE = 1024
 
 EXTRACTION_PROMPT = """List the food ingredients visible in this image. Name each one plainly, \
-without quantities or brands, e.g. "tomatoes" or "chicken breast". If the image shows no food \
-ingredients, return an empty list."""
-
-
-class VisibleIngredients(BaseModel):
-    """The vision model's reply, enforced with OpenAI structured outputs."""
-
-    ingredients: list[str] = Field(description="Food ingredients visible in the image")
+without quantities or brands, e.g. "tomatoes" or "chicken breast", and name each ingredient only \
+once. List only food: not utensils, kitchenware, furniture or decoration. If the image shows no \
+food ingredients, return an empty list."""
 
 
 class OpenAIImageIngredientReader:
@@ -38,7 +33,7 @@ class OpenAIImageIngredientReader:
         self._generator = OpenAIChatGenerator(
             api_key=Secret.from_token(settings.openai_api_key.get_secret_value()),
             model=settings.vision_model,
-            generation_kwargs={"response_format": VisibleIngredients},
+            generation_kwargs={"response_format": IngredientList},
         )
 
     async def read(self, image: bytes) -> list[str]:
@@ -86,16 +81,3 @@ def to_jpeg_base64(image: bytes) -> str:
     buffer = io.BytesIO()
     rgb_image.save(buffer, format="JPEG", quality=85)
     return base64.b64encode(buffer.getvalue()).decode("ascii")
-
-
-def parse_ingredients(replies: list[ChatMessage]) -> list[str]:
-    text = replies[0].text if replies else None
-    if not text or not text.strip():
-        raise InvalidAnswerError("The vision model returned no answer")
-
-    try:
-        visible = VisibleIngredients.model_validate_json(text)
-    except ValidationError as error:
-        raise InvalidAnswerError("The vision model's answer did not match the schema") from error
-
-    return [ingredient.strip() for ingredient in visible.ingredients if ingredient.strip()]

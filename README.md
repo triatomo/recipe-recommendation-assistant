@@ -52,60 +52,62 @@ startup, closes them on shutdown, and maps domain errors to HTTP responses:
 |---|---|---|
 | `ingredients` over 1000 characters | 422 | FastAPI's validation `detail` |
 | No text and no image, only whitespace, or a photo with no recognisable ingredients | 400 | `{"error": "Describe at least one ingredient, or upload a photo that shows some"}` |
+| Text that names no food (e.g. "car tyres", "hello"), and no photo with food | 400 | `{"error": "No food ingredients found; describe what you have, ..."}` |
 | Upload over 10 MB, or not a readable image | 400 | `{"error": "The image is larger than 10 MB"}` or `{"error": "The file is not a readable image"}` |
 | No recipes stored (ingestion has not run) | 503 | `{"error": "No recipes are stored; run ..."}` |
 | Database unreachable | 503 | `{"error": "The recipe database is unavailable"}` |
 | OpenAI call failed, e.g. a wrong key | 502 | `{"error": "The language model service failed"}` |
-| Model answer unusable or based on a recipe it was not offered, or a malformed vision answer | 502 | `{"error": "..."}` |
+| Model answer unusable or based on a recipe it was not offered, or a malformed ingredient list from the photo or text check | 502 | `{"error": "..."}` |
 
 Database and OpenAI failures are logged in full but returned generically, so connection details
 and upstream messages do not leak to clients.
 
-### Recommendation
+### Recommendation flow
 
 ```
-photo ─► vision model lists ingredients ─┐
-                                         ├─► ingredients text ─► embed (OpenAI) ─► top-k candidates (pgvector) ─► chat model picks one ─► Markdown recipe + source + candidates
-ingredients text ────────────────────────┘
+POST /recommend_recipe  (ingredients text and/or image)                       api/routes.py
+  │
+  ├─ image ─► vision model lists the food in the photo                         image_ingredients.py
+  │           (converted to JPEG, max 1024 px; > 10 MB or unreadable: 400)
+  ├─ text ──► chat model lists the food in the text                            text_ingredients.py
+  │           ("I have some chicken and car tyres" → chicken)
+  ▼
+food list = text food + photo food                    nothing given / no food at all: 400
+  ▼
+embed the food list (text-embedding-3-small)                                   recipes/embeddings.py
+  ▼
+top 3 recipes by cosine similarity (pgvector)         none stored: 503         recipes/repository.py
+  ▼
+chat model picks one candidate and writes it as Markdown                       prompts.py, writer.py
+  (structured output: source_file, matched_ingredients, recipe_markdown)
+  ▼
+source must be one of the candidates                  otherwise: 502           service.py
+no matched ingredients → add a "closest match" note under the title
+  ▼
+JSON: recipe_markdown, source, matched_ingredients, candidates, text_ingredients, image_ingredients
 ```
 
-Retrieval narrows the 20 recipes down to `TOP_K` (default 3) candidates; the chat model then
-chooses one of them and writes it up. [`RecipeRecommender.recommend`](src/whats_for_dinner/recommendation/service.py)
-reads top-down:
+How the chat model chooses ([`prompts.py`](src/whats_for_dinner/recommendation/prompts.py)): the
+candidate whose **Ingredients list** contains the most of the user's ingredients. Plain variants
+and general lines count ("potatoes" for "mixed vegetables"); swaps ("quinoa" for rice) and mentions
+in the instructions ("serve over rice") do not. Ties go to the recipe needing the fewest ingredients
+the user did not mention.
 
-1. If a photo was uploaded, ask the vision model which ingredients it shows
-   ([`image_ingredients.py`](src/whats_for_dinner/recommendation/image_ingredients.py)) and append
-   them to the text. From here on, a photo is handled exactly like typed ingredients.
-2. Reject input that is still blank before any further paid call.
-3. Embed the ingredients with the same model and dimension as the stored recipes.
-4. Retrieve the most similar recipes by cosine similarity. An empty result means ingestion has
-   not run, which is reported as such.
-5. Log the candidates with their scores.
-6. Ask the chat model to choose the candidate whose **Ingredients list** contains the most of the
-   user's ingredients (mentions in the instructions, such as "serve over rice", do not count) and
-   to return it as Markdown ([`prompts.py`](src/whats_for_dinner/recommendation/prompts.py)).
-7. Check that the recipe the model reports using is one of the candidates, then log it.
-
-Both log lines make every answer traceable to the dataset:
+Every step is logged, so each answer is traceable to the dataset:
 
 ```
-INFO ...service: Candidate recipes: Banana Pancakes (15.txt, 0.49), Mushroom Risotto (09.txt, 0.34), Beef Stir-Fry (14.txt, 0.33)
-INFO ...service: Answer based on: Mushroom Risotto (09.txt, 0.34)
+INFO ...service: Food ingredients in the text: pasta, basil, pine nuts
+INFO ...service: Searching for: pasta, basil, pine nuts
+INFO ...service: Candidate recipes: Pesto Pasta (13.txt, 0.72), Easy Tomato Pasta (02.txt, 0.57), Caprese Chicken (16.txt, 0.45)
+INFO ...service: Answer based on: Pesto Pasta (13.txt, 0.72)
+INFO ...service: Matching ingredients: pasta, basil, pine nuts
 ```
 
-The model reports its choice through OpenAI structured outputs: its reply must be JSON with a
-`source_file` and the `recipe_markdown`, so the source is read from a field rather than parsed out
-of free text. An answer based on a recipe that was not offered is rejected as `InvalidAnswerError`.
+The service ([`service.py`](src/whats_for_dinner/recommendation/service.py)) depends on small
+protocols (embed, find, write, read image, read text) rather than on Haystack or OpenAI directly,
+so its tests run with fakes and the providers can be swapped.
 
-Before the photo is sent, it is converted to JPEG and scaled down to at most 1024 px on its longest
-side: any format Pillow reads is accepted, and a large photo cannot inflate the token cost. The
-vision model also replies through structured outputs (`{"ingredients": [...]}`), and the
-recognised ingredients are logged and returned as `image_ingredients`.
-
-The service depends on small protocols (embed, find, write, read image) rather than on Haystack or OpenAI
-directly, so its tests run with fakes and the providers can be swapped.
-
-### Ingestion
+### Ingestion flow
 
 ```
 data.zip ─► read data/recipes/*.txt ─► parse ─► Haystack Document ─► embed (OpenAI) ─► recipes table
@@ -137,32 +139,47 @@ integration (`PgvectorDocumentStore`) as the recipe store. Recipes are kept in t
 
 ## Assumptions
 
-- **Models: `gpt-4o-mini` for the answer and for reading photos, `text-embedding-3-small` for
-  retrieval.** Small, low-cost models are enough for choosing among three short recipes and naming
-  the food in a photo, and all of them can be changed through `.env` (`CHAT_MODEL`, `VISION_MODEL`,
-  `EMBEDDING_MODEL`). Changing the embedding model or its dimension means
-  re-running ingestion, because stored and query embeddings must come from the same model.
-- **A malformed recipe file stops ingestion.** The dataset is small and curated, so a broken file
-  is more likely a data problem worth fixing than noise worth skipping.
-- **Recipes removed from `data.zip` are not removed from the database.** Ingestion only
-  adds and overwrites. Fine for a fixed dataset; a real pipeline would sync deletions.
-- **No similarity threshold.** The top-k recipes always go to the model, and the prompt tells it
-  to say so when none fits. A threshold needs calibrating against real embeddings first;
-  the logged scores are the data for that.
-- **The answer does not list missing ingredients.** It shows the chosen recipe exactly as in the
-  dataset. An earlier "You will also need" section was dropped: `gpt-4o-mini` got the comparison
-  wrong in every test run (listing ingredients the user had, missing oil and garlic), and the
-  challenge does not ask for it. Computing it in code is the reliable way to bring it back.
-- **User input is untrusted.** The ingredients are wrapped in `<ingredients>` tags, and the system
-  prompt tells the model to treat them only as a description of what the user has. This lowers,
-  but does not remove, the risk of prompt injection.
-- **Photo recognition is approximate and not repeatable.** On the example photos the vision model
-  found the main ingredients but sometimes missed small ones (a lime, a garlic bulb), added items
-  that are not there (lettuce), or listed one twice (`avocado` and `black avocado`), and two runs
-  on the same photo can differ. `image_ingredients` is returned so the user can see what was
-  recognised; text and photo can be combined to fill gaps.
-- **Every run re-embeds all recipes.** With 20 recipes this costs a fraction of a cent, so skipping
-  unchanged recipes was not worth the complexity.
+- **Models:** `gpt-4o-mini` (answer, food check, photos) and `text-embedding-3-small`; small models
+  suffice for 20 short recipes. All configurable in `.env`; a new embedding model needs re-ingestion.
+- **Ingestion:** a malformed recipe file stops it (curated data, so likely a real problem); recipes
+  removed from `data.zip` stay in the database; every run re-embeds all 20 recipes (a fraction of a
+  cent).
+- **Always a recipe for food input:** no similarity threshold, `TOP_K=3`. When nothing matches, the
+  code adds a "closest match" note (see [Tuning](#tuning-the-recommendation)).
+- **No "missing ingredients" list:** `gpt-4o-mini` got it wrong in every test run, and it is not
+  required. It would need to be computed in code.
+- **Non-food is rejected by a model check**, not a threshold: one extra cheap call per request. It is
+  generous on purpose ("something spicy" passes; "chicken and car tyres" is searched as "chicken").
+- **Untrusted input:** only the food check sees the raw text, inside `<ingredients>` tags; the recipe
+  writer sees only the extracted list. This reduces but does not remove prompt injection.
+- **Photos are approximate:** small items can be missed, absent ones added, and runs can differ;
+  `image_ingredients` shows what was recognised.
+
+## Tuning the recommendation
+
+Each change was tested with real calls on the same queries and kept only if nothing regressed.
+
+| Attempt | Result | Kept |
+|---|---|---|
+| Flexible counting and the tie rule (see above) | "potatoes": Banana Pancakes → Quick Vegetable Soup | ✅ |
+| Temperature 0 for the recipe writer | Repeatable choices, but the model stopped writing its "none fits" sentence | ✅ |
+| Required `matched_ingredients`; the code adds the note when it is empty | "Closest match" note shown every time nothing fits ("apple") | ✅ |
+| Similarity threshold (≤ 0.20 → no recipe) | Cannot separate: "lime" (used) 0.20 < "lamb" 0.23, "chocolate" 0.25 (unused) | ❌ |
+| `TOP_K=4` | Fixes "lime", but "potatoes" got Banana Pancakes in 1 of 3 runs | ❌ |
+| Food check before searching | "car tyres", "hello" → 400 instead of a recipe | ✅ |
+| Search only the extracted food | Chatty input searches like a clean list (0.46 → 0.57) | ✅ |
+| Photo prompt: food only, each item once | Knife no longer listed; duplicates still possible | ✅ |
+
+### Known limits
+
+- **"lime"**: retrieval misses minor ingredients, because each recipe is one vector of what the dish
+  is about. The guacamole ranks 4th, so the model never sees it. Fix: hybrid search (Haystack's
+  `PgvectorKeywordRetriever`).
+- **"rice"**: the model picks Beef Stir-Fry ("serve over rice") over Mushroom Risotto (Arborio rice),
+  against the prompt. Fix: count matches in code.
+- **`matched_ingredients` is inconsistent**: "carrots" counts for "mixed vegetables", "potatoes" does
+  not.
+- **Close ties can flip**: guacamole vs. stuffed peppers for avocado, tomatoes and bell peppers.
 
 ## API examples
 
@@ -175,31 +192,57 @@ curl -X POST http://127.0.0.1:8000/recommend_recipe -F "ingredients=pasta, basil
 ```json
 {
   "recipe_markdown": "# Pesto Pasta\n## Ingredients\n- 8 oz pasta\n- 2 cups fresh basil leaves\n...\n## Instructions\n1. Cook pasta according to package instructions.\n...",
-  "source": {"source_file": "13.txt", "title": "Pesto Pasta", "score": 0.708},
+  "source": {"source_file": "13.txt", "title": "Pesto Pasta", "score": 0.721},
+  "matched_ingredients": ["pasta", "basil", "pine nuts"],
   "candidates": [
-    {"source_file": "13.txt", "title": "Pesto Pasta", "score": 0.708},
-    {"source_file": "02.txt", "title": "Easy Tomato Pasta", "score": 0.559},
-    {"source_file": "16.txt", "title": "Caprese Chicken", "score": 0.442}
+    {"source_file": "13.txt", "title": "Pesto Pasta", "score": 0.721},
+    {"source_file": "02.txt", "title": "Easy Tomato Pasta", "score": 0.571},
+    {"source_file": "16.txt", "title": "Caprese Chicken", "score": 0.454}
   ],
+  "text_ingredients": ["pasta", "basil", "pine nuts"],
   "image_ingredients": []
 }
 ```
 
 - `recipe_markdown`: the recipe as a Markdown string.
 - `source`: the dataset recipe the answer is based on.
+- `matched_ingredients`: the user's ingredients the model found in that recipe; when empty, the
+  recipe carries a "closest match" note.
 - `candidates`: every recipe retrieved and offered to the model, best match first, with its cosine
   similarity to the query.
+- `text_ingredients`: the food found in the text. This list, not the text itself, is what gets
+  searched, together with `image_ingredients`.
 - `image_ingredients`: what the vision model recognised in the photo; empty without one.
 
 The same request writes these lines to the server log:
 
 ```
-INFO whats_for_dinner.recommendation.service: Candidate recipes: Pesto Pasta (13.txt, 0.71), Easy Tomato Pasta (02.txt, 0.56), Caprese Chicken (16.txt, 0.44)
-INFO whats_for_dinner.recommendation.service: Answer based on: Pesto Pasta (13.txt, 0.71)
+INFO whats_for_dinner.recommendation.service: Food ingredients in the text: pasta, basil, pine nuts
+INFO whats_for_dinner.recommendation.service: Searching for: pasta, basil, pine nuts
+INFO whats_for_dinner.recommendation.service: Candidate recipes: Pesto Pasta (13.txt, 0.72), Easy Tomato Pasta (02.txt, 0.57), Caprese Chicken (16.txt, 0.45)
+INFO whats_for_dinner.recommendation.service: Answer based on: Pesto Pasta (13.txt, 0.72)
+INFO whats_for_dinner.recommendation.service: Matching ingredients: pasta, basil, pine nuts
 ```
 
-Any wording works, e.g. `-F "ingredients=I have some chicken, leftover rice and a bottle of soy sauce"`.
-To print only the recipe: `curl -s ... | jq -r .recipe_markdown`.
+Any wording works, e.g. `-F "ingredients=I have some chicken, leftover rice and a bottle of soy sauce"`:
+only the food in it (`chicken, rice, soy sauce`) is searched, so it finds the same recipe as the
+plain list.
+
+The response is compact JSON, so the recipe arrives as one string with `\n` escapes. To read it in a
+terminal, pipe it through [jq](https://jqlang.org) (preinstalled on macOS; `apt install jq` on
+Debian/Ubuntu):
+
+```bash
+# The whole response, indented
+curl -s -X POST http://127.0.0.1:8000/recommend_recipe -F "ingredients=pasta, basil" | jq
+
+# Only the recipe, as plain Markdown
+curl -s -X POST http://127.0.0.1:8000/recommend_recipe -F "ingredients=pasta, basil" | jq -r .recipe_markdown
+
+# The recipe, then which dataset recipe it is based on
+curl -s -X POST http://127.0.0.1:8000/recommend_recipe -F "ingredients=pasta, basil" \
+  | jq -r '.recipe_markdown, "\nBased on: \(.source.title) (\(.source.source_file))"'
+```
 
 With a photo (example photos are in `data.zip`; extract them with
 `unzip data.zip 'data/example_food_photos/*'`):
@@ -210,9 +253,12 @@ curl -X POST http://127.0.0.1:8000/recommend_recipe \
 ```
 
 ```
-INFO ...service: Ingredients recognised in the image: avocado, broccoli, lettuce, tomatoes, yellow bell pepper, green bell pepper, black avocado
-INFO ...service: Candidate recipes: Simple Guacamole (03.txt, 0.51), Quinoa Black Bean Salad (07.txt, 0.47), Stuffed Bell Peppers (19.txt, 0.39)
-INFO ...service: Answer based on: Simple Guacamole (03.txt, 0.51)
+INFO ...service: Ingredients recognised in the image: avocado, broccoli, lettuce, tomatoes, yellow bell pepper, green bell pepper
+INFO ...service: Food ingredients in the text: lime
+INFO ...service: Searching for: lime, avocado, broccoli, lettuce, tomatoes, yellow bell pepper, green bell pepper
+INFO ...service: Candidate recipes: Simple Guacamole (03.txt, 0.48), Quinoa Black Bean Salad (07.txt, 0.44), Stuffed Bell Peppers (19.txt, 0.41)
+INFO ...service: Answer based on: Simple Guacamole (03.txt, 0.48)
+INFO ...service: Matching ingredients: lime, avocado, tomatoes
 ```
 
 ## Notes on the starter code

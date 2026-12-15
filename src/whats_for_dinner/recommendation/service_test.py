@@ -10,7 +10,11 @@ from whats_for_dinner.recommendation.errors import (
     NoRecipesAvailableError,
 )
 from whats_for_dinner.recommendation.models import GeneratedAnswer, RecipeSource
-from whats_for_dinner.recommendation.service import RecipeRecommender
+from whats_for_dinner.recommendation.service import (
+    NO_FIT_NOTE,
+    RecipeRecommender,
+    add_no_fit_note,
+)
 
 PESTO = Recipe(
     source_file="13.txt",
@@ -47,13 +51,21 @@ class FakeRecipeFinder:
 
 
 class FakeWriter:
-    def __init__(self, source_file: str = "13.txt") -> None:
+    def __init__(
+        self, source_file: str = "13.txt", matched: list[str] | None = None, markdown: str = ""
+    ) -> None:
         self.source_file = source_file
+        self.matched = ["pasta"] if matched is None else matched
+        self.markdown = markdown or "# A recipe"
         self.messages: list[ChatMessage] | None = None
 
     async def write(self, messages: list[ChatMessage]) -> GeneratedAnswer:
         self.messages = messages
-        return GeneratedAnswer(source_file=self.source_file, recipe_markdown="# A recipe")
+        return GeneratedAnswer(
+            matched_ingredients=self.matched,
+            source_file=self.source_file,
+            recipe_markdown=self.markdown,
+        )
 
 
 class FakeImageReader:
@@ -66,16 +78,34 @@ class FakeImageReader:
         return self.recognised
 
 
+class FakeTextReader:
+    """Returns the given food, or treats the whole text as one ingredient by default."""
+
+    def __init__(self, names_food: bool = True, found: list[str] | None = None) -> None:
+        self.names_food = names_food
+        self.found = found
+        self.texts: list[str] = []
+
+    async def read(self, text: str) -> list[str]:
+        self.texts.append(text)
+        if not self.names_food:
+            return []
+        return [text] if self.found is None else self.found
+
+
 def make_recommender(
     matches: list[RecipeMatch],
     top_k: int = 3,
     chosen_file: str = "13.txt",
     image_reader: FakeImageReader | None = None,
+    writer: FakeWriter | None = None,
+    text_reader: FakeTextReader | None = None,
 ) -> tuple[RecipeRecommender, FakeQueryEmbedder, FakeRecipeFinder, FakeWriter]:
     embedder, finder = FakeQueryEmbedder(), FakeRecipeFinder(matches)
-    writer = FakeWriter(chosen_file)
+    writer = writer or FakeWriter(chosen_file)
     reader = image_reader or FakeImageReader([])
-    recommender = RecipeRecommender(embedder, finder, writer, reader, top_k=top_k)
+    text_reader = text_reader or FakeTextReader()
+    recommender = RecipeRecommender(embedder, finder, writer, reader, text_reader, top_k=top_k)
     return recommender, embedder, finder, writer
 
 
@@ -89,6 +119,7 @@ async def test_returns_the_answer_its_source_and_all_candidates() -> None:
     assert recommendation.source == RecipeSource(
         source_file="02.txt", title="Easy Tomato Pasta", score=0.61
     )
+    assert recommendation.matched_ingredients == ["pasta"]
     assert recommendation.candidates == [
         RecipeSource(source_file="13.txt", title="Pesto Pasta", score=0.82),
         RecipeSource(source_file="02.txt", title="Easy Tomato Pasta", score=0.61),
@@ -129,11 +160,13 @@ async def test_prompt_contains_the_ingredients_and_every_candidate() -> None:
 @pytest.mark.anyio
 @pytest.mark.parametrize("ingredients", ["", "   ", "\n\t"])
 async def test_blank_ingredients_are_rejected_before_any_call(ingredients: str) -> None:
-    recommender, embedder, _, writer = make_recommender(BOTH)
+    text_reader = FakeTextReader()
+    recommender, embedder, _, writer = make_recommender(BOTH, text_reader=text_reader)
 
-    with pytest.raises(EmptyIngredientsError):
+    with pytest.raises(EmptyIngredientsError, match="Describe at least one ingredient"):
         await recommender.recommend(ingredients)
 
+    assert text_reader.texts == []
     assert embedder.texts == []
     assert writer.messages is None
 
@@ -159,6 +192,127 @@ async def test_candidates_and_chosen_source_are_logged(caplog: pytest.LogCapture
         caplog.text
     )
     assert "Answer based on: Easy Tomato Pasta (02.txt, 0.61)" in caplog.text
+    assert "Matching ingredients: pasta" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_answer_without_matching_ingredients_says_none_fit() -> None:
+    writer = FakeWriter(matched=[], markdown="# Pesto Pasta\n## Ingredients\n- 8 oz pasta")
+    recommender, _, _, _ = make_recommender(BOTH, writer=writer)
+
+    recommendation = await recommender.recommend("apple")
+
+    assert recommendation.matched_ingredients == []
+    assert recommendation.recipe_markdown == (
+        f"# Pesto Pasta\n\n{NO_FIT_NOTE}\n\n## Ingredients\n- 8 oz pasta"
+    )
+
+
+@pytest.mark.anyio
+async def test_answer_with_matching_ingredients_is_returned_unchanged() -> None:
+    writer = FakeWriter(matched=["pasta"], markdown="# Pesto Pasta\n## Ingredients")
+    recommender, _, _, _ = make_recommender(BOTH, writer=writer)
+
+    recommendation = await recommender.recommend("pasta")
+
+    assert recommendation.recipe_markdown == "# Pesto Pasta\n## Ingredients"
+
+
+@pytest.mark.parametrize(
+    ("markdown", "expected"),
+    [
+        ("# Pesto Pasta", f"# Pesto Pasta\n\n{NO_FIT_NOTE}"),
+        ("Pesto Pasta without a heading", f"{NO_FIT_NOTE}\n\nPesto Pasta without a heading"),
+    ],
+)
+def test_no_fit_note_goes_under_the_title_or_first(markdown: str, expected: str) -> None:
+    assert add_no_fit_note(markdown) == expected
+
+
+@pytest.mark.anyio
+async def test_text_without_food_is_rejected_before_searching() -> None:
+    text_reader = FakeTextReader(names_food=False)
+    recommender, embedder, _, writer = make_recommender(BOTH, text_reader=text_reader)
+
+    with pytest.raises(EmptyIngredientsError, match="No food ingredients"):
+        await recommender.recommend("car tyres")
+
+    assert text_reader.texts == ["car tyres"]
+    assert embedder.texts == []
+    assert writer.messages is None
+
+
+@pytest.mark.anyio
+async def test_only_the_food_found_in_the_text_is_searched() -> None:
+    recommender, embedder, _, writer = make_recommender(
+        BOTH, text_reader=FakeTextReader(found=["pasta", "basil"])
+    )
+
+    await recommender.recommend("car tyres, I have some leftover pasta and basil")
+
+    assert embedder.texts == ["pasta, basil"]
+    assert writer.messages is not None
+    user_text = writer.messages[-1].text or ""
+    assert "<ingredients>\npasta, basil\n</ingredients>" in user_text
+    assert "car tyres" not in user_text
+
+
+@pytest.mark.anyio
+async def test_text_without_food_is_ignored_when_the_photo_shows_some() -> None:
+    recommender, embedder, _, _ = make_recommender(
+        BOTH,
+        image_reader=FakeImageReader(["basil"]),
+        text_reader=FakeTextReader(names_food=False),
+    )
+
+    await recommender.recommend("make it quick", image=b"photo")
+
+    assert embedder.texts == ["basil"]
+
+
+@pytest.mark.anyio
+async def test_photo_alone_skips_the_text_check() -> None:
+    text_reader = FakeTextReader()
+    recommender, _, _, _ = make_recommender(
+        BOTH, image_reader=FakeImageReader(["basil"]), text_reader=text_reader
+    )
+
+    await recommender.recommend("  ", image=b"photo")
+
+    assert text_reader.texts == []
+
+
+@pytest.mark.anyio
+async def test_food_found_in_the_text_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    recommender, _, _, _ = make_recommender(BOTH)
+
+    with caplog.at_level(logging.INFO, logger="whats_for_dinner.recommendation.service"):
+        await recommender.recommend("pasta")
+
+    assert "Food ingredients in the text: pasta" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_food_found_in_the_text_is_returned() -> None:
+    recommender, _, _, _ = make_recommender(BOTH)
+
+    recommendation = await recommender.recommend("pasta")
+
+    assert recommendation.text_ingredients == ["pasta"]
+
+
+@pytest.mark.anyio
+async def test_search_query_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    recommender, _, _, _ = make_recommender(
+        BOTH,
+        image_reader=FakeImageReader(["basil"]),
+        text_reader=FakeTextReader(names_food=False),
+    )
+
+    with caplog.at_level(logging.INFO, logger="whats_for_dinner.recommendation.service"):
+        await recommender.recommend("make it quick", image=b"photo")
+
+    assert "Searching for: basil" in caplog.text
 
 
 @pytest.mark.anyio

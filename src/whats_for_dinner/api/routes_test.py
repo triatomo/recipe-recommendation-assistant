@@ -23,6 +23,7 @@ TOMATO = RecipeSource(source_file="02.txt", title="Easy Tomato Pasta", score=0.6
 RECOMMENDATION = Recommendation(
     recipe_markdown="# Pesto Pasta\n## Ingredients\n- 8 oz pasta",
     source=PESTO,
+    matched_ingredients=["pasta", "basil"],
     candidates=[PESTO, TOMATO],
 )
 
@@ -68,10 +69,12 @@ async def test_returns_recipe_source_and_candidates(
     assert response.json() == {
         "recipe_markdown": "# Pesto Pasta\n## Ingredients\n- 8 oz pasta",
         "source": {"source_file": "13.txt", "title": "Pesto Pasta", "score": 0.82},
+        "matched_ingredients": ["pasta", "basil"],
         "candidates": [
             {"source_file": "13.txt", "title": "Pesto Pasta", "score": 0.82},
             {"source_file": "02.txt", "title": "Easy Tomato Pasta", "score": 0.61},
         ],
+        "text_ingredients": [],
         "image_ingredients": [],
     }
     assert stub.received == ["pasta and basil"]
