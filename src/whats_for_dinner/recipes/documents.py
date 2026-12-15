@@ -2,7 +2,7 @@ from pathlib import PurePosixPath
 
 from haystack import Document
 
-from whats_for_dinner.recipes.models import Recipe
+from whats_for_dinner.recipes.models import Recipe, RecipeMatch
 
 
 def to_document(recipe: Recipe) -> Document:
@@ -18,6 +18,12 @@ def to_document(recipe: Recipe) -> Document:
 def from_document(document: Document) -> Recipe:
     # The single place where Haystack's untyped meta dict becomes a typed model again
     return Recipe.model_validate(document.meta)
+
+
+def to_match(document: Document) -> RecipeMatch:
+    if document.score is None:
+        raise ValueError(f"Document {document.id} has no score; it did not come from a search")
+    return RecipeMatch(recipe=from_document(document), score=document.score)
 
 
 def document_id(source_file: str) -> str:

@@ -25,7 +25,29 @@ the database URL and OpenAI key are required, while models and top-k have defaul
 
 ## Solution architecture
 
-_The full request flow follows once the pipeline is built._
+_How the API wraps this follows in the next step._
+
+### Recommendation
+
+```
+ingredients text ─► embed (OpenAI) ─► top-k similar recipes (pgvector) ─► prompt ─► chat model ─► Markdown recipe + sources
+```
+
+[`RecipeRecommender.recommend`](src/whats_for_dinner/recommendation/service.py) reads top-down:
+
+1. Reject blank input before any paid call.
+2. Embed the ingredients with the same model and dimension as the stored recipes.
+3. Retrieve the `TOP_K` (default 3) most similar recipes by cosine similarity. An empty result
+   means ingestion has not run, which is reported as such.
+4. Log the retrieved recipes with their scores, e.g.
+   `Recommending from recipes: Pesto Pasta (13.txt, 0.82), ...`, so every answer can be traced to
+   the dataset.
+5. Ask the chat model for one recipe, grounded in only those recipes
+   ([`prompts.py`](src/whats_for_dinner/recommendation/prompts.py)), and return its Markdown
+   together with the sources.
+
+The service depends on small protocols (embed, find, write) rather than on Haystack or OpenAI
+directly, so its tests run with fakes and the providers can be swapped.
 
 ### Ingestion
 
@@ -63,6 +85,12 @@ integration (`PgvectorDocumentStore`) as the recipe store. Recipes are kept in t
   is more likely a data problem worth fixing than noise worth skipping.
 - **Recipes removed from `data.zip` are not removed from the database.** Ingestion only
   adds and overwrites. Fine for a fixed dataset; a real pipeline would sync deletions.
+- **No similarity threshold.** The top-k recipes always go to the model, and the prompt tells it
+  to say so when none fits. A threshold needs calibrating against real embeddings first;
+  the logged scores are the data for that.
+- **User input is untrusted.** The ingredients are wrapped in `<ingredients>` tags, and the system
+  prompt tells the model to treat them only as a description of what the user has. This lowers,
+  but does not remove, the risk of prompt injection.
 - **Every run re-embeds all recipes.** With 20 recipes this costs a fraction of a cent, so skipping
   unchanged recipes was not worth the complexity.
 
