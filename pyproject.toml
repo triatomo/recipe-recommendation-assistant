@@ -17,6 +17,9 @@ dependencies = [
     "pgvector-haystack>=8.2.3",
 ]
 
+[project.scripts]
+whats-for-dinner = "whats_for_dinner.cli:main"
+
 [dependency-groups]
 dev = [
     "anyio>=4.0",

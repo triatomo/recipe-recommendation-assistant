@@ -18,8 +18,8 @@ class Settings(BaseSettings):
 
     chat_model: str = "gpt-4o-mini"
     embedding_model: str = "text-embedding-3-small"
-    # Must match embedding_model's output size: the vector column is created with this
-    # dimension, and changing it later means recreating the table and re-ingesting
+    # Requested from the embedding model and used as the size of the vector column.
+    # Changing it later means recreating the table and re-ingesting.
     embedding_dimension: int = 1536
     top_k: int = 3
 

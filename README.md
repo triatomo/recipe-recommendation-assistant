@@ -6,14 +6,19 @@ recipes in a Postgres (pgvector) store and asks an OpenAI chat model to write th
 
 ## Running the application
 
-_Full instructions follow once the API and ingestion command exist._ What works so far:
+_Instructions for the API follow once it exists._ What works so far:
 
 ```bash
-cp .env.example .env          # then fill in OPENAI_API_KEY
-docker compose up -d          # Postgres with pgvector
-uv sync                       # Python 3.12 and all dependencies
-uv run pytest                 # the database test is skipped if Postgres is not running
+cp .env.example .env               # then fill in OPENAI_API_KEY
+docker compose up -d               # Postgres with pgvector
+uv sync                            # Python 3.12 and all dependencies
+uv run whats-for-dinner ingest     # embed the recipes in data.zip and store them in Postgres
+uv run pytest                      # database tests are skipped if Postgres is not running
 ```
+
+Ingestion reads `data.zip` directly, so there is no need to extract it. It can be re-run at
+any time: each recipe has a stable id (`recipe-01` for `01.txt`), so a second run overwrites
+instead of duplicating.
 
 Settings are read from environment variables or `.env` (see [`.env.example`](.env.example)):
 the database URL and OpenAI key are required, while models and top-k have defaults.
@@ -21,6 +26,21 @@ the database URL and OpenAI key are required, while models and top-k have defaul
 ## Solution architecture
 
 _The full request flow follows once the pipeline is built._
+
+### Ingestion
+
+```
+data.zip ─► read data/recipes/*.txt ─► parse ─► Haystack Document ─► embed (OpenAI) ─► recipes table
+```
+
+- **Parsing** ([`recipes/parser.py`](src/whats_for_dinner/recipes/parser.py)) turns each file into a
+  typed `Recipe` (title, ingredients, instructions). It ignores blank lines and indentation and
+  rejects files with a missing, empty or out-of-order section.
+- **What gets embedded** ([`recipes/documents.py`](src/whats_for_dinner/recipes/documents.py)): only
+  the title and ingredients. Queries are lists of ingredients, and the instructions would dilute
+  that signal. The full recipe is kept in the document's metadata for the answer.
+- **The repository** ([`recipes/repository.py`](src/whats_for_dinner/recipes/repository.py)) is the
+  only code that talks to the document store.
 
 ### Framework: Haystack
 
@@ -34,12 +54,17 @@ integration (`PgvectorDocumentStore`) as the recipe store. Recipes are kept in t
 | Convention | Deviation | Why, and how it is contained |
 |---|---|---|
 | Use SQLModel for database models; generate migrations with `alembic --autogenerate` | No SQLModel model and no Alembic. | Haystack's document store creates and owns its table (and the pgvector extension) on first use, so there is no schema of ours to model or migrate. Everything Haystack-specific about the store is created in one place, [`recipes/document_store.py`](src/whats_for_dinner/recipes/document_store.py). |
-| Avoid `Any` | Haystack's `Document.meta` is a `dict[str, Any]`. | The plan is to convert it to typed Pydantic models in the recipe repository, so the service and API never handle raw Haystack documents. |
+| Avoid `Any` | Haystack's `Document.meta` is a `dict[str, Any]`. | Converting between `Document` and the typed `Recipe` model happens in one module, [`recipes/documents.py`](src/whats_for_dinner/recipes/documents.py), so the service and API never handle raw metadata. |
 | Strict pyright | `reportMissingTypeStubs` is turned off. | `pgvector-haystack` has inline type annotations but ships no `py.typed` marker. Pyright still checks against those annotations; only the missing-stub report is silenced. |
 
 ## Assumptions
 
-_To be written._
+- **A malformed recipe file stops ingestion.** The dataset is small and curated, so a broken file
+  is more likely a data problem worth fixing than noise worth skipping.
+- **Recipes removed from `data.zip` are not removed from the database.** Ingestion only
+  adds and overwrites. Fine for a fixed dataset; a real pipeline would sync deletions.
+- **Every run re-embeds all recipes.** With 20 recipes this costs a fraction of a cent, so skipping
+  unchanged recipes was not worth the complexity.
 
 ## API examples
 
@@ -65,4 +90,4 @@ and what I did about each.
 | Where | Problem | Plan |
 |---|---|---|
 | Database credentials | They are hard-coded in `docker-compose.yml`. | Acceptable for a local PoC. The app will read its connection string from settings/env, so nothing else depends on these values. |
-| Dataset (`data.zip`) | • Some recipe files start with a blank line.<br>• Ingredient lines are indented.<br>• The text contains non-ASCII characters (`jalapeño`, `°F`).<br>• Recipes 01/14 (stir-fry) and 04/18 (shrimp) are near-duplicates. | • The parser will tolerate the formatting, with tests over all 20 files.<br>• The near-duplicates are kept: they are real data, and retrieval simply returns both. |
+| Dataset (`data.zip`) | • Some recipe files start with a blank line.<br>• Ingredient lines are indented.<br>• The text contains non-ASCII characters (`jalapeño`, `°F`).<br>• Recipes 01/14 (stir-fry) and 04/18 (shrimp) are near-duplicates. | • The parser tolerates the formatting, tested against all 20 files ([`parser_test.py`](src/whats_for_dinner/recipes/parser_test.py)).<br>• The near-duplicates are kept: they are real data, and retrieval simply returns both. |
