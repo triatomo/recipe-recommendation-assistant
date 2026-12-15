@@ -12,7 +12,7 @@ from whats_for_dinner.config import get_settings
 from whats_for_dinner.recipes.document_store import create_recipe_document_store
 from whats_for_dinner.recipes.embeddings import OpenAIRecipeEmbedder
 from whats_for_dinner.recipes.errors import RecipeDataError
-from whats_for_dinner.recipes.ingestion import ingest_recipes
+from whats_for_dinner.recipes.ingestion import DEFAULT_RECIPES_ZIP, ingest_recipes
 from whats_for_dinner.recipes.repository import RecipeRepository
 
 
@@ -52,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     ingest.add_argument(
         "--zip-path",
         type=Path,
-        default=Path("data.zip"),
+        default=DEFAULT_RECIPES_ZIP,
         help="Recipe dataset archive (default: data.zip)",
     )
     return parser

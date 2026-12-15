@@ -12,6 +12,8 @@ from whats_for_dinner.recipes.repository import RecipeRepository
 logger = logging.getLogger(__name__)
 
 RECIPES_FOLDER = PurePosixPath("data/recipes")
+# Relative to the working directory: the CLI and the API are both started from the repo root
+DEFAULT_RECIPES_ZIP = Path("data.zip")
 
 
 async def ingest_recipes(
