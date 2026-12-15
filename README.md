@@ -6,14 +6,23 @@ recipes in a Postgres (pgvector) store and asks an OpenAI chat model to write th
 
 ## Running the application
 
-_Instructions for the API follow once it exists._ What works so far:
-
 ```bash
 cp .env.example .env               # then fill in OPENAI_API_KEY
 docker compose up -d               # Postgres with pgvector
 uv sync                            # Python 3.12 and all dependencies
 uv run whats-for-dinner ingest     # embed the recipes in data.zip and store them in Postgres
+uv run uvicorn whats_for_dinner.main:app --reload   # API on http://127.0.0.1:8000
+```
+
+Interactive API docs are at http://127.0.0.1:8000/docs. To try the pipeline without the API:
+`uv run python scripts/try_recommendation.py "chicken, rice and soy sauce"`.
+
+Checks:
+
+```bash
 uv run pytest                      # database tests are skipped if Postgres is not running
+uv run pyright                     # strict type checking
+uv run ruff check . && uv run ruff format --check .
 ```
 
 Ingestion reads `data.zip` directly, so there is no need to extract it. It can be re-run at
@@ -25,7 +34,24 @@ the database URL and OpenAI key are required, while models and top-k have defaul
 
 ## Solution architecture
 
-_How the API wraps this follows in the next step._
+### API
+
+`POST /recommend_recipe` ([`api/routes.py`](src/whats_for_dinner/api/routes.py)) is a thin
+controller: it validates the form field and calls the recommendation service. The app
+([`main.py`](src/whats_for_dinner/main.py)) creates the database and OpenAI clients once at
+startup, closes them on shutdown, and maps domain errors to HTTP responses:
+
+| Situation | Status | Body |
+|---|---|---|
+| Missing, empty or over-long (> 1000 characters) `ingredients` | 422 | FastAPI's validation `detail` |
+| Only whitespace | 400 | `{"error": "Describe at least one ingredient"}` |
+| No recipes stored (ingestion has not run) | 503 | `{"error": "No recipes are stored; run ..."}` |
+| Database unreachable | 503 | `{"error": "The recipe database is unavailable"}` |
+| OpenAI call failed, e.g. a wrong key | 502 | `{"error": "The language model service failed"}` |
+| Model answer unusable or based on a recipe it was not offered | 502 | `{"error": "..."}` |
+
+Database and OpenAI failures are logged in full but returned generically, so connection details
+and upstream messages do not leak to clients.
 
 ### Recommendation
 
@@ -112,7 +138,39 @@ integration (`PgvectorDocumentStore`) as the recipe store. Recipes are kept in t
 
 ## API examples
 
-_To be written._
+The endpoint takes a form field, so the bonus image upload can later be added as a second field
+of the same request.
+
+```bash
+curl -X POST http://127.0.0.1:8000/recommend_recipe -F "ingredients=pasta, basil and pine nuts"
+```
+
+```json
+{
+  "recipe_markdown": "# Pesto Pasta\n## Ingredients\n- 8 oz pasta\n- 2 cups fresh basil leaves\n...\n## Instructions\n1. Cook pasta according to package instructions.\n...",
+  "source": {"source_file": "13.txt", "title": "Pesto Pasta", "score": 0.708},
+  "candidates": [
+    {"source_file": "13.txt", "title": "Pesto Pasta", "score": 0.708},
+    {"source_file": "02.txt", "title": "Easy Tomato Pasta", "score": 0.559},
+    {"source_file": "16.txt", "title": "Caprese Chicken", "score": 0.442}
+  ]
+}
+```
+
+- `recipe_markdown`: the recipe as a Markdown string.
+- `source`: the dataset recipe the answer is based on.
+- `candidates`: every recipe retrieved and offered to the model, best match first, with its cosine
+  similarity to the query.
+
+The same request writes these lines to the server log:
+
+```
+INFO whats_for_dinner.recommendation.service: Candidate recipes: Pesto Pasta (13.txt, 0.71), Easy Tomato Pasta (02.txt, 0.56), Caprese Chicken (16.txt, 0.44)
+INFO whats_for_dinner.recommendation.service: Answer based on: Pesto Pasta (13.txt, 0.71)
+```
+
+Any wording works, e.g. `-F "ingredients=I have some chicken, leftover rice and a bottle of soy sauce"`.
+To print only the recipe: `curl -s ... | jq -r .recipe_markdown`.
 
 ## Notes on the starter code
 
