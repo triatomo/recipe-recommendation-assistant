@@ -8,9 +8,10 @@ from fastapi.responses import JSONResponse
 from haystack.document_stores.errors import DocumentStoreError
 
 from whats_for_dinner.api.routes import router
-from whats_for_dinner.config import get_settings
+from whats_for_dinner.config import Settings, get_settings
 from whats_for_dinner.recipes.document_store import create_recipe_document_store
-from whats_for_dinner.recipes.embeddings import OpenAIQueryEmbedder
+from whats_for_dinner.recipes.embeddings import OpenAIQueryEmbedder, OpenAIRecipeEmbedder
+from whats_for_dinner.recipes.ingestion import DEFAULT_RECIPES_ZIP, ingest_recipes
 from whats_for_dinner.recipes.repository import RecipeRepository
 from whats_for_dinner.recommendation.errors import (
     EmptyIngredientsError,
@@ -31,14 +32,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     # Clients are created once and shared by all requests, then closed on shutdown
     settings = get_settings()
     store = create_recipe_document_store(settings)
+    repository = RecipeRepository(store)
     embedder = OpenAIQueryEmbedder(settings)
     writer = OpenAIRecipeWriter(settings)
     image_reader = OpenAIImageIngredientReader(settings)
     text_reader = OpenAITextIngredientReader(settings)
     app.state.recommender = RecipeRecommender(
-        embedder, RecipeRepository(store), writer, image_reader, text_reader, top_k=settings.top_k
+        embedder, repository, writer, image_reader, text_reader, top_k=settings.top_k
     )
     try:
+        await ingest_dataset(settings, repository)
         yield
     finally:
         await embedder.close()
@@ -46,6 +49,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         await image_reader.close()
         await text_reader.close()
         await store.close_async()
+
+
+async def ingest_dataset(settings: Settings, repository: RecipeRepository) -> None:
+    # The recipes are loaded on every startup, so the API never starts with an empty or stale
+    # store. Re-running is safe (recipes are overwritten by id) and re-embeds only 20 recipes.
+    # A failure (database down, wrong key, broken data.zip) stops the app from starting,
+    # rather than serving requests it cannot answer.
+    embedder = OpenAIRecipeEmbedder(settings)
+    try:
+        count = await ingest_recipes(DEFAULT_RECIPES_ZIP, embedder, repository)
+    finally:
+        await embedder.close()
+    logger.info("Ingested %d recipes from %s", count, DEFAULT_RECIPES_ZIP)
 
 
 def create_app() -> FastAPI:

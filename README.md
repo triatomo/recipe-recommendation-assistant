@@ -10,9 +10,11 @@ OpenAI chat model to write the answer from them (RAG).
 cp .env.example .env               # then fill in OPENAI_API_KEY
 docker compose up -d               # Postgres with pgvector
 uv sync                            # Python 3.12 and all dependencies
-uv run whats-for-dinner ingest     # embed the recipes in data.zip and store them in Postgres
-uv run uvicorn whats_for_dinner.main:app --reload   # API on http://127.0.0.1:8000
+uv run uvicorn whats_for_dinner.main:app --reload   # ingests data.zip, then serves on http://127.0.0.1:8000
 ```
+
+The API ingests the recipes on every startup, before it accepts requests ("Ingested 20 recipes
+from data.zip" in the log). To ingest without starting the API: `uv run whats-for-dinner ingest`.
 
 Interactive API docs are at http://127.0.0.1:8000/docs. To try the pipeline without the API:
 `uv run python scripts/try_recommendation.py "chicken, rice and soy sauce"` (add
@@ -26,8 +28,8 @@ uv run pyright                     # strict type checking
 uv run ruff check . && uv run ruff format --check .
 ```
 
-Ingestion reads `data.zip` directly, so there is no need to extract it. It can be re-run at
-any time: each recipe has a stable id (`recipe-01` for `01.txt`), so a second run overwrites
+Ingestion reads `data.zip` directly, so there is no need to extract it. It can run any number of
+times: each recipe has a stable id (`recipe-01` for `01.txt`), so a second run overwrites
 instead of duplicating.
 
 Settings are read from environment variables or `.env` (see [`.env.example`](.env.example)):
@@ -54,7 +56,7 @@ startup, closes them on shutdown, and maps domain errors to HTTP responses:
 | No text and no image, only whitespace, or a photo with no recognisable ingredients | 400 | `{"error": "Describe at least one ingredient, or upload a photo that shows some"}` |
 | Text that names no food (e.g. "car tyres", "hello"), and no photo with food | 400 | `{"error": "No food ingredients found; describe what you have, ..."}` |
 | Upload over 10 MB, or not a readable image | 400 | `{"error": "The image is larger than 10 MB"}` or `{"error": "The file is not a readable image"}` |
-| No recipes stored (ingestion has not run) | 503 | `{"error": "No recipes are stored; run ..."}` |
+| No recipes stored (e.g. the table was emptied while the API runs) | 503 | `{"error": "No recipes are stored; run ..."}` |
 | Database unreachable | 503 | `{"error": "The recipe database is unavailable"}` |
 | OpenAI call failed, e.g. a wrong key | 502 | `{"error": "The language model service failed"}` |
 | Model answer unusable or based on a recipe it was not offered, or a malformed ingredient list from the photo or text check | 502 | `{"error": "..."}` |
@@ -113,6 +115,11 @@ so its tests run with fakes and the providers can be swapped.
 data.zip ─► read data/recipes/*.txt ─► parse ─► Haystack Document ─► embed (OpenAI) ─► recipes table
 ```
 
+Runs on every API startup ([`main.py`](src/whats_for_dinner/main.py)), and on demand with
+`uv run whats-for-dinner ingest` ([`cli.py`](src/whats_for_dinner/cli.py)). If it fails (database
+down, wrong API key, broken `data.zip`), the API does not start, instead of serving requests it
+cannot answer.
+
 - **Parsing** ([`recipes/parser.py`](src/whats_for_dinner/recipes/parser.py)) turns each file into a
   typed `Recipe` (title, ingredients, instructions). It ignores blank lines and indentation and
   rejects files with a missing, empty or out-of-order section.
@@ -141,9 +148,10 @@ integration (`PgvectorDocumentStore`) as the recipe store. Recipes are kept in t
 
 - **Models:** `gpt-4o-mini` (answer, food check, photos) and `text-embedding-3-small`; small models
   suffice for 20 short recipes. All configurable in `.env`; a new embedding model needs re-ingestion.
-- **Ingestion:** a malformed recipe file stops it (curated data, so likely a real problem); recipes
-  removed from `data.zip` stay in the database; every run re-embeds all 20 recipes (a fraction of a
-  cent).
+- **Ingestion on every startup:** simpler than checking whether the data changed; it re-embeds all
+  20 recipes (a fraction of a cent, a few seconds, also on each `--reload` restart). A malformed
+  recipe file stops it (curated data, so likely a real problem); recipes removed from `data.zip`
+  stay in the database.
 - **Always a recipe for food input:** no similarity threshold, `TOP_K=3`. When nothing matches, the
   code adds a "closest match" note (see [Tuning](#tuning-the-recommendation)).
 - **No "missing ingredients" list:** `gpt-4o-mini` got it wrong in every test run, and it is not
