@@ -1,12 +1,12 @@
-from haystack import component
-from PIL import Image
-
-from openai import OpenAI
-from openai.types.chat import ChatCompletionMessageParam
 import base64
 import io
 import logging
 from typing import TypedDict
+
+from haystack import component
+from openai import OpenAI
+from openai.types.chat import ChatCompletionMessageParam
+from PIL import Image
 
 logger = logging.getLogger(__name__)
 
@@ -46,17 +46,14 @@ class ExtractFoodItemsFromImage:
             {
                 "role": "user",
                 "content": [
-                    {
-                      "type": "text",
-                      "text": "List the visible ingredients as a bullet list."
-                    },
+                    {"type": "text", "text": "List the visible ingredients as a bullet list."},
                     {
                         "type": "image_url",
                         "image_url": {
                             "url": f"data:image/jpeg;base64,{image_base64}",
                             "detail": "high",
                         },
-                    }
+                    },
                 ],
             },
         ]
@@ -81,18 +78,18 @@ class ExtractFoodItemsFromImage:
             # Open the image using PIL
             with Image.open(image_path) as img:
                 # Convert to RGB if it's not already (e.g., for PNG with transparency)
-                if img.mode != 'RGB':
-                    img = img.convert('RGB')
+                if img.mode != "RGB":
+                    img = img.convert("RGB")
 
                 # Create a byte stream
                 byte_arr = io.BytesIO()
                 # Save as JPEG to the byte stream
-                img.save(byte_arr, format='JPEG')
+                img.save(byte_arr, format="JPEG")
                 # Get the byte string
                 byte_arr = byte_arr.getvalue()
 
                 # Encode to base64
-                return base64.b64encode(byte_arr).decode('utf-8')
+                return base64.b64encode(byte_arr).decode("utf-8")
         except OSError as error:
             # Covers missing files and Pillow's UnidentifiedImageError (an OSError subclass).
             # Raising instead of returning None stops a broken image from reaching OpenAI.

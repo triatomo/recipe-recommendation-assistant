@@ -553,6 +553,29 @@ wheels = [
 ]
 
 [[package]]
+name = "pgvector"
+version = "0.5.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/f8/23/96aa38899fbf8e103766db608d6e42acac269a96e08f3003fe9da3396fed/pgvector-0.5.1.tar.gz", hash = "sha256:94998a54b801b1075d623b8fa677fcb8210a7977b88f8e2203ab115c155af2e4", size = 35714, upload-time = "2026-10-09T01:50:22.779Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a2/8d/a9c2a531da0ebb54b4a7174450e8534a39db112a141ae3a437de28420111/pgvector-0.5.1-py3-none-any.whl", hash = "sha256:ec5bcd5ffaefe6ecb2dcc9564ca921d284564b969183bc837a144604773af8ea", size = 31056, upload-time = "2026-10-09T01:50:21.614Z" },
+]
+
+[[package]]
+name = "pgvector-haystack"
+version = "8.2.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "haystack-ai" },
+    { name = "pgvector" },
+    { name = "psycopg", extra = ["binary"] },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/bf/31/3f7d8c5754ff8a42a659227cf4988c9a8dea41d72abfc54d19a8954122fe/pgvector_haystack-8.2.3.tar.gz", hash = "sha256:aea070b1dc4ac6797671fdbc51babc8858fe3263ecc2b015f0668a63f3a05059", size = 64292, upload-time = "2026-12-08T16:58:57.693Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/12/0b/f1264171ea742af079a2374616fcea04387089fe3970e6e0edf822c05dac/pgvector_haystack-8.2.3-py3-none-any.whl", hash = "sha256:f14a4e0a69b8a3980d38f25e6322c30c2047a381d0311fb10ff0d718ee205fdc", size = 38452, upload-time = "2026-12-08T16:58:56.379Z" },
+]
+
+[[package]]
 name = "pillow"
 version = "11.2.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1141,6 +1164,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "haystack-ai" },
     { name = "openai" },
+    { name = "pgvector-haystack" },
     { name = "pillow" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic-settings" },
@@ -1161,6 +1185,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "haystack-ai", specifier = ">=3.0.0,<4" },
     { name = "openai", specifier = ">=1.0" },
+    { name = "pgvector-haystack", specifier = ">=8.2.3" },
     { name = "pillow", specifier = ">=10.4.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2.6" },
     { name = "pydantic-settings", specifier = ">=2.2.1" },

@@ -14,6 +14,7 @@ dependencies = [
     "uvicorn[standard]>=0.27.0",
     "psycopg[binary]>=3.2.6",
     "pydantic-settings>=2.2.1",
+    "pgvector-haystack>=8.2.3",
 ]
 
 [dependency-groups]
@@ -53,3 +54,6 @@ pythonVersion = "3.12"
 typeCheckingMode = "strict"
 venvPath = "."
 venv = ".venv"
+# pgvector-haystack is annotated inline but ships no py.typed marker. Pyright still reads its
+# annotations, so this only silences the missing-stub report, not type checking.
+reportMissingTypeStubs = "none"

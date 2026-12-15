@@ -6,11 +6,36 @@ recipes in a Postgres (pgvector) store and asks an OpenAI chat model to write th
 
 ## Running the application
 
-_To be written once the API and ingestion command exist._
+_Full instructions follow once the API and ingestion command exist._ What works so far:
+
+```bash
+cp .env.example .env          # then fill in OPENAI_API_KEY
+docker compose up -d          # Postgres with pgvector
+uv sync                       # Python 3.12 and all dependencies
+uv run pytest                 # the database test is skipped if Postgres is not running
+```
+
+Settings are read from environment variables or `.env` (see [`.env.example`](.env.example)):
+the database URL and OpenAI key are required, while models and top-k have defaults.
 
 ## Solution architecture
 
-_To be written._
+_The full request flow follows once the pipeline is built._
+
+### Framework: Haystack
+
+The pipeline uses Haystack, which the challenge names as the default, with its pgvector
+integration (`PgvectorDocumentStore`) as the recipe store. Recipes are kept in their own
+`recipes` table with cosine similarity and exact nearest-neighbour search: with about
+20 recipes an HNSW index adds nothing.
+
+### Deviations from CONVENTIONS.md
+
+| Convention | Deviation | Why, and how it is contained |
+|---|---|---|
+| Use SQLModel for database models; generate migrations with `alembic --autogenerate` | No SQLModel model and no Alembic. | Haystack's document store creates and owns its table (and the pgvector extension) on first use, so there is no schema of ours to model or migrate. Everything Haystack-specific about the store is created in one place, [`recipes/document_store.py`](src/whats_for_dinner/recipes/document_store.py). |
+| Avoid `Any` | Haystack's `Document.meta` is a `dict[str, Any]`. | The plan is to convert it to typed Pydantic models in the recipe repository, so the service and API never handle raw Haystack documents. |
+| Strict pyright | `reportMissingTypeStubs` is turned off. | `pgvector-haystack` has inline type annotations but ships no `py.typed` marker. Pyright still checks against those annotations; only the missing-stub report is silenced. |
 
 ## Assumptions
 
