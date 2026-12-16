@@ -6,9 +6,15 @@ OpenAI chat model to write the answer from them (RAG).
 
 ## Running the application
 
+Prerequisites: [Docker](https://docs.docker.com/get-docker/) (running, with port 5432 free),
+[uv](https://docs.astral.sh/uv/getting-started/installation/) (it installs Python 3.12 itself),
+and an OpenAI API key.
+
 ```bash
-cp .env.example .env               # then fill in OPENAI_API_KEY
-docker compose up -d               # Postgres with pgvector
+unzip python-eng-submission-Tria-Hertomo.zip -d whats-for-dinner && cd whats-for-dinner
+cp .env.example .env
+vi .env                            # set OPENAI_API_KEY (any editor works)
+docker compose up -d --wait        # Postgres with pgvector; --wait returns once it is healthy
 uv sync                            # Python 3.12 and all dependencies
 uv run uvicorn whats_for_dinner.main:app --reload   # ingests data.zip, then serves on http://127.0.0.1:8000
 ```

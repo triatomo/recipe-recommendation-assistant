@@ -18,3 +18,5 @@ dist/
 .env
 # Extracted from data.zip; ingestion reads the zip directly
 data/
+
+python-eng-*
